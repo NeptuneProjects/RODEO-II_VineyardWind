@@ -7,7 +7,6 @@ from pathlib import Path
 
 import h5py
 import numpy as np
-import pandas as pd
 import polars as pl
 from numpy.typing import NDArray
 from polars import DataFrame
@@ -323,25 +322,6 @@ def read_strikes(sensor_group: h5py.Group, **kwargs) -> tuple[NDArray, NDArray]:
         t0[i] = ds.stats.time_init
 
     return data, t0
-
-
-def read_turbine_locations(file: Path) -> pd.DataFrame:
-    """Read the turbine locations from a CSV file.
-
-    Args:
-        file: Path to the CSV file.
-
-    Returns:
-        DataFrame with turbine locations in latitudes/longitudes.
-    """
-    logging.info(f"Reading file: {file}")
-    df = pd.read_csv(file)
-    return df.drop(index=[63, 64])[["Latitude dd", "longitude dd"]].rename(
-        columns={
-            "Latitude dd": "latitude",
-            "longitude dd": "longitude",
-        }
-    )
 
 
 def read_whale_call_times(whale_call_data: Path):
