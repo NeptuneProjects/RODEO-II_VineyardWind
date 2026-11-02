@@ -13,6 +13,7 @@ dependencies = [
     "bathyreq",
     "cmasher",
     "cmocean",
+    "geopy",
     "h5py",
     "ipympl",
     "juliacall",
@@ -44,7 +45,7 @@ annotator = "vineyard.annotator:main"
 
 [tool.uv.sources]
 rodeo = { path = "../core", editable = true }
-TritonOA = { git = "ssh://git@github.com/TritonOA/TritonOA.git" }
+TritonOA = { git = "https://github.com/TritonOA/TritonOA.git" }
 
 [tool.hatch.metadata]
 allow-direct-references = true
