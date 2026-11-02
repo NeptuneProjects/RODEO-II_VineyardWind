@@ -53,8 +53,8 @@ def plot_snr_comparison(snr_file: Path, noise_reduction_dir: Path) -> Figure:
     variance), with sites A, B, and C on the x-axis. The SNR and timing
     variance panels additionally split each site by piling condition.
     """
-    df = _load_data(snr_file).to_pandas()
-    nr_df = _load_noise_reduction(noise_reduction_dir).to_pandas()
+    df = _load_data(snr_file)
+    nr_df = _load_noise_reduction(noise_reduction_dir)
 
     fig, axes = plt.subplots(1, 3, figsize=(11.5, 3))
     letters = iter(string.ascii_lowercase)
