@@ -149,8 +149,8 @@ taper_pc = 0.15
 
 [process.whale_template.calls.3dvha]
 channel = 7
-type1 = { start = "2023-12-01T23:14:27.70", end = "2023-12-01T23:14:29.20" }
-type2 = { start = "2023-12-01T22:25:46.10", end = "2023-12-01T22:25:47.10" }
+type1 = { start = "2023-12-01T23:14:28.40", end = "2023-12-01T23:14:29.90" }
+type2 = { start = "2023-12-01T22:25:46.80", end = "2023-12-01T22:25:47.80" }
 
 [process.whale_template.calls.vla1]
 channel = 3
@@ -274,12 +274,12 @@ output = "reports/scirep/figure01.png"
 [plotting.signal_template]
 col_titles = ["site A", "site B", "site C"]
 whale_sensors = [
-    { name = "3dvha", channel = 7, peak_time = "2023-12-01T22:25:46.60", start_buffer = 1.5, end_buffer = 1.5 },
+    { name = "3dvha", channel = 7, peak_time = "2023-12-01T22:25:47.30", start_buffer = 1.5, end_buffer = 1.5 },
     { name = "vla1", channel = 3, peak_time = "2023-12-01T22:25:56.20", start_buffer = 1.5, end_buffer = 1.5 },
     { name = "vla2", channel = 0, peak_time = "2023-12-01T22:25:55.75", start_buffer = 1.5, end_buffer = 1.5 },
 ]
 strike_sensors = [
-    { name = "3dvha", channel = 7, peak_time = "2023-12-01T22:23:45.60", start_buffer = 1.5, end_buffer = 1.5 },
+    { name = "3dvha", channel = 7, peak_time = "2023-12-01T22:23:46.30", start_buffer = 1.5, end_buffer = 1.5 },
     { name = "vla1", channel = 3, peak_time = "2023-12-01T22:23:56.20", start_buffer = 1.5, end_buffer = 1.5 },
     { name = "vla2", channel = 0, peak_time = "2023-12-01T22:23:55.75", start_buffer = 1.5, end_buffer = 1.5 },
 ]
