@@ -1,0 +1,4 @@
+sensor,correction_s,residual_p05_s,residual_p95_s,role,n_strikes,source_pile,estimated_utc
+3dvha,0.700427,-0.707086,-0.695509,estimated,2927,AN36,2026-12-13T22:49:53Z
+vla1,0.0,,,reference,2927,AN36,2026-12-13T22:49:53Z
+vla2,0.0,,,reference,2927,AN36,2026-12-13T22:49:53Z
