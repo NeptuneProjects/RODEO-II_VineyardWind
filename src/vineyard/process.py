@@ -23,6 +23,7 @@ from tritonoa.data.time import TIME_CONVERSION_FACTOR, TIME_PRECISION
 
 import vineyard.readers as readers
 from vineyard import cfar
+from vineyard.clocks import CORRECTION_COLUMN, inventory_clock_correction
 from vineyard.figures.templates import plot_template
 from vineyard.process_utils import (
     enforce_same_size,
@@ -1546,6 +1547,12 @@ def save_strikes(
             ds.stats.units = "uPa"
             g = file.create_group(f"{sensor}/{strike_index:04d}")
             ds.create_hdf5_dataset(g)
+
+        # Record the clock correction the strike times include (vineyard.clocks)
+        for sensor in df["sensor"].unique().to_list():
+            file[sensor].attrs[CORRECTION_COLUMN] = inventory_clock_correction(
+                inventory_path / f"inventory_{sensor}.csv"
+            )
 
     logger.info(f"Strikes saved to {config.strike_data}.")
 

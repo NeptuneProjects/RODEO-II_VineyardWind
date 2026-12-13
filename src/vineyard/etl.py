@@ -14,6 +14,12 @@ from tritonoa.data.inventory import Inventory
 from tritonoa.data.signal import SignalParams
 from tritonoa.data.time import ClockParameters
 
+from vineyard.clocks import (
+    apply_inventory_correction,
+    read_clock_table,
+    sync_annotations,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -40,6 +46,13 @@ class ETLConfig(BaseModel):
     inventory_config: Path = "config/inventory.toml"
     inventory_dir: Path = "data/acoustic"
     ref_mooring: str = "VLA1"
+    # Clock corrections (vineyard.clocks) applied at ingest
+    clock_table: Path = "data/acoustic/clock_corrections.csv"
+    annotations_file: Path = "data/acoustic/annotations.csv"
+    annotations_cleaned: Path = "data/acoustic/annotations_cleaned.csv"
+    annotation_clock_log: Path = "data/acoustic/annotations_clock.json"
+    annotation_backup_dir: Path = "data/acoustic/backups"
+    annotation_gap_s: float = 16.0  # calls further apart start a new bout
 
 
 def modify_sensor_table(
@@ -201,15 +214,41 @@ def download_bathy(
     return req.get_area(longitude=bounds[0], latitude=bounds[1], size=[xres, yres])
 
 
-def inventory_acoustic_data(config_file: Path) -> None:
-    """Build inventories for raw acoustic data."""
+def inventory_acoustic_data(
+    config_file: Path, clock_table: dict[str, float], build: bool = True
+) -> None:
+    """Build inventories for raw acoustic data and apply the clock corrections.
+
+    Each section of the inventory config names its sensor (`sensor` in its
+    [*.data] table). The inventory timestamps are tritonoa's (which include
+    any drift correction from a [*.clock] table) plus the sensor's constant
+    correction from the clock table (vineyard.clocks).
+
+    Args:
+        config_file: Inventory config (TOML).
+        clock_table: Correction (s) to add to each sensor's recorder time.
+        build: Build the inventories from the raw data first. With False, the
+            correction is applied to the existing inventories, which does not
+            need the raw data.
+    """
     with open(config_file, "rb") as f:
         config = tomllib.load(f)
 
     for key in config:
-        logging.info(f"Building inventory for {key}...")
-
         data_cfg = config[key]["data"]
+        savepath = Path(data_cfg["destination"])
+        sensor = data_cfg.get("sensor")
+        if sensor is None:
+            raise ValueError(f"[{key}.data] in {config_file} needs a `sensor` name")
+        if not build:
+            shift = apply_inventory_correction(savepath, clock_table.get(sensor, 0.0))
+            logger.info(
+                f"{savepath}: clock correction {clock_table.get(sensor, 0.0):+.6f} s "
+                f"(timestamps moved {shift:+.6f} s)"
+            )
+            continue
+
+        logging.info(f"Building inventory for {key}...")
         clock_cfg = config[key].get("clock", None)
         hyd_cfg = config[key].get("hydrophone", None)
 
@@ -241,16 +280,71 @@ def inventory_acoustic_data(config_file: Path) -> None:
             conditioner=signal_params,
             file_format=data_cfg.get("file_format", None),
         )
-        savepath = Path(data_cfg["destination"])
         inv.save(savepath)
+        apply_inventory_correction(savepath, clock_table.get(sensor, 0.0))
 
-        logging.info(f"Inventory saved to {savepath.resolve()}")
+        logging.info(
+            f"Inventory saved to {savepath.resolve()} (clock correction "
+            f"{clock_table.get(sensor, 0.0):+.6f} s)"
+        )
+
+
+def clean_annotations(source: Path, output: Path, gap_s: float = 16.0) -> pl.DataFrame:
+    """Sort the annotations and add the interval to the previous call.
+
+    time_diff_s is the time since the previous call at the same sensor, left
+    empty when it exceeds gap_s (the first call of a bout).
+    """
+    df = (
+        pl.read_csv(source, try_parse_dates=True)
+        .sort(["sensor", "time"])
+        .with_columns(
+            (pl.col("time").diff().over("sensor").dt.total_microseconds() / 1e6).alias(
+                "time_diff_s"
+            )
+        )
+        .with_columns(
+            pl.when(pl.col("time_diff_s") > gap_s)
+            .then(None)
+            .otherwise(pl.col("time_diff_s"))
+            .alias("time_diff_s")
+        )
+    )
+    df.write_csv(output)
+    return df
+
+
+def run_inventory(config: ETLConfig, build: bool = True) -> None:
+    """Inventories and annotations, in the time base of the clock table.
+
+    1. Build the inventories (unless build is False) and apply the clock
+       table's correction to their timestamps.
+    2. Shift the annotation times of any sensor whose correction changed, so
+       the annotations stay in the time base of the inventories.
+    3. Rebuild the cleaned annotations.
+    """
+    table = read_clock_table(config.clock_table)
+    if not table:
+        logger.warning(f"No clock table at {config.clock_table}: no clock correction")
+    inventory_acoustic_data(config.inventory_config, table, build=build)
+    shifts = sync_annotations(
+        config.annotations_file,
+        table,
+        config.annotation_clock_log,
+        config.annotation_backup_dir,
+    )
+    if not shifts:
+        logger.info("Annotations already in the clock table's time base.")
+    clean_annotations(
+        config.annotations_file, config.annotations_cleaned, config.annotation_gap_s
+    )
+    logger.info(f"Cleaned annotations written to {config.annotations_cleaned}")
 
 
 def run_etl(config: ETLConfig) -> None:
     bathy_etl(config.bathymetry)
     compute_distances(config.sensor_data, config.distances)
-    inventory_acoustic_data(config.inventory_config)
+    run_inventory(config)
     modify_sensor_table(
         config.sensor_data, config.turbine_data, config.source_pile, config.ref_mooring
     )

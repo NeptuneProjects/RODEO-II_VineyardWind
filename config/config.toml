@@ -9,6 +9,15 @@ distances = "data/distances.csv"
 inventory_config = "config/inventory.toml"
 inventory_dir = "data/acoustic/"
 ref_mooring = "VLA1"
+# Clock corrections applied at ingest (src/vineyard/clocks.py). The table is
+# written by `workflow clock --update`; `workflow inventory` applies it to the
+# inventories and brings annotations.csv to the same time base (log and
+# backups below), then rebuilds annotations_cleaned.csv.
+clock_table = "data/acoustic/clock_corrections.csv"
+annotations_file = "data/acoustic/annotations.csv"
+annotations_cleaned = "data/acoustic/annotations_cleaned.csv"
+annotation_clock_log = "data/acoustic/annotations_clock.json"
+annotation_backup_dir = "data/acoustic/backups"
 
 [etl.bathymetry]
 bounds = [[-71.0, -68.999], [39.5, 41.601]]
@@ -354,3 +363,15 @@ output_curves = "reports/figures/detection_curves.png"
 whale_data = "data/acoustic/tdoa/localization.csv"
 # output = "reports/figures/whale_tracking.png"
 output = "reports/scirep/figure09.png"
+
+# Clock check from the pile-driving strikes (src/vineyard/clocks.py). The
+# references are the GPS-disciplined SHRU recorders; their clocks define true
+# time. Strike files, geometry and the clock table are synced from [process],
+# [metadata] and [etl].
+[clock]
+references = ["vla1", "vla2"]
+band_hz = [100.0, 300.0]       # strike detector band
+min_correlation = 0.5          # strikes below this envelope correlation on any pair are not used
+max_lag_s = 0.25               # envelope-lag search about the pick difference
+tolerance_s = 0.001            # closure: |residual offset| at or below this is accepted
+report_dir = "reports/clock"

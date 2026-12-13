@@ -1,6 +1,7 @@
 [SHRU905_VLA1]
 
 [SHRU905_VLA1.data]
+sensor = "vla1"
 directory = "data/acoustic/raw"
 glob_pattern = "VLA1_shru905*/[!._]*.D23"
 destination = "data/acoustic/inventory_vla1.csv"
@@ -9,6 +10,7 @@ file_format = "SHRU"
 [SHRU920_VLA2]
 
 [SHRU920_VLA2.data]
+sensor = "vla2"
 directory = "data/acoustic/raw"
 glob_pattern = "VLA2_shru920*/[!._]*.D23"
 destination = "data/acoustic/inventory_vla2.csv"
@@ -17,6 +19,7 @@ file_format = "SHRU"
 [3DVHA]
 
 [3DVHA.data]
+sensor = "3dvha"
 directory = "data/acoustic/raw"
 glob_pattern = "3DVHA/acoustics/*.bin"
 destination = "data/acoustic/inventory_3dvha.csv"

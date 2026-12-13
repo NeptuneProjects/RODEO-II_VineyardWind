@@ -8,8 +8,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from vineyard.clocks import ClockConfig, run_clock_check
 from vineyard.detectability import DetectabilityConfig, run_detectability
-from vineyard.etl import ETLConfig, run_etl
+from vineyard.etl import ETLConfig, run_etl, run_inventory
 from vineyard.evaluate import EvaluationConfig, run_evaluation
 from vineyard.figures import PlottingConfig, make_figures
 from vineyard.process import ProcessConfig, detect_whale_calls, process_data
@@ -43,6 +44,7 @@ class Config(BaseModel):
     detectability_config: DetectabilityConfig | None = Field(
         default=None, alias="detectability"
     )
+    clock_config: ClockConfig = Field(default_factory=ClockConfig, alias="clock")
 
     @model_validator(mode="after")
     def sync_attributes(self) -> "Config":
@@ -54,6 +56,22 @@ class Config(BaseModel):
             self.etl_config.turbine_data = self.metadata_config.turbine_data
         if self.etl_config.source_pile is None:
             self.etl_config.source_pile = self.metadata_config.source_pile
+
+        # Clock check sync: strikes, geometry and the table applied at ingest
+        ck = self.clock_config
+        if ck.strike_index is None:
+            ck.strike_index = self.process_config.strike_config.strike_index
+        if ck.strike_data is None:
+            ck.strike_data = self.process_config.strike_config.strike_data
+        if ck.inventory_dir is None:
+            ck.inventory_dir = self.etl_config.inventory_dir
+        if ck.sensor_data is None:
+            ck.sensor_data = self.metadata_config.sensor_data
+        if ck.turbine_data is None:
+            ck.turbine_data = self.metadata_config.turbine_data
+        if ck.source_pile is None:
+            ck.source_pile = self.metadata_config.source_pile
+        ck.clock_table = self.etl_config.clock_table
 
         # Processing sync
         if self.process_config.inventory_path is None:
@@ -218,6 +236,7 @@ def run_workflow(
     command: Literal[
         "run",
         "etl",
+        "inventory",
         "process",
         "localize",
         "plot",
@@ -225,10 +244,13 @@ def run_workflow(
         "evaluate",
         "selfnull",
         "detectability",
+        "clock",
     ],
     config_path: Path,
     show: bool = False,
     inject: bool = False,
+    update: bool = False,
+    apply_only: bool = False,
 ) -> Config:
     """Run the ETL workflow with the given config file.
 
@@ -241,10 +263,16 @@ def run_workflow(
             the SNR and timing uncertainty of the annotated calls, 'selfnull' estimates
             self-nulling of the whale calls by denoising, and 'detectability'
             compares detection probability before and after denoising at a
-            fixed false-alarm probability.
+            fixed false-alarm probability. 'inventory' rebuilds the raw-data
+            inventories, applies the clock table and brings the annotations
+            to the same time base; 'clock' measures the recorders' clock
+            offsets from the pile-driving strikes.
         config_path: Path to the TOML configuration file.
         show: Display generated figures.
         inject: With 'selfnull', also run the injection test.
+        update: With 'clock', write the implied corrections to the clock table.
+        apply_only: With 'inventory', apply the clock table to the existing
+            inventories instead of rebuilding them from the raw data.
 
     Returns:
         The loaded ConfigModel instance.
@@ -257,6 +285,10 @@ def run_workflow(
             localize_farfield(config.tdoa_config),
         ),
         "etl": lambda config: run_etl(config.etl_config),
+        "inventory": lambda config: run_inventory(
+            config.etl_config, build=not apply_only
+        ),
+        "clock": lambda config: run_clock_check(config.clock_config, update=update),
         "process": lambda config: process_data(config.process_config),
         "localize": lambda config: localize_farfield(config.tdoa_config),
         "plot": lambda config: make_figures(config.plotting_config, show=show),
@@ -288,6 +320,10 @@ def run_workflow(
         raise ValueError("'detectability' requires [detectability] in config.toml")
     if inject and command != "selfnull":
         raise ValueError("--inject is only valid with the 'selfnull' command")
+    if update and command != "clock":
+        raise ValueError("--update is only valid with the 'clock' command")
+    if apply_only and command != "inventory":
+        raise ValueError("--apply-only is only valid with the 'inventory' command")
 
     COMMAND_REGISTRY[command](config)
 
@@ -304,14 +340,16 @@ def main() -> None:
         "command",
         choices=[
             "run",
-        "etl",
-        "process",
-        "localize",
-        "plot",
-        "detect",
-        "evaluate",
-        "selfnull",
-        "detectability",
+            "etl",
+            "inventory",
+            "process",
+            "localize",
+            "plot",
+            "detect",
+            "evaluate",
+            "selfnull",
+            "detectability",
+            "clock",
         ],
         help=(
             "The workflow command to execute. 'run' executes both ETL and "
@@ -321,8 +359,11 @@ def main() -> None:
             "'detect' runs the blind whale call detector on the denoised "
             "channel, 'evaluate' estimates the SNR and "
             "timing uncertainty of the annotated calls, 'selfnull' estimates "
-            "self-nulling, and "
-            "'detectability' compares detection before and after denoising."
+            "self-nulling, "
+            "'detectability' compares detection before and after denoising, "
+            "'inventory' rebuilds the inventories and applies the clock table "
+            "to them and to the annotations, and 'clock' measures the "
+            "recorders' clock offsets from the pile-driving strikes."
         ),
     )
     parser.add_argument(
@@ -347,12 +388,27 @@ def main() -> None:
             "in [self_nulling.injection]."
         ),
     )
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help="With 'clock', write the implied corrections to the clock table.",
+    )
+    parser.add_argument(
+        "--apply-only",
+        action="store_true",
+        help=(
+            "With 'inventory', apply the clock table to the existing "
+            "inventories instead of rebuilding them from the raw data."
+        ),
+    )
     args = parser.parse_args()
     run_workflow(
         args.command,
         args.config,
         show=args.show,
         inject=args.inject,
+        update=args.update,
+        apply_only=args.apply_only,
     )
 
 

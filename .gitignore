@@ -193,3 +193,7 @@ uv.lock
 data/acoustic/3dvha_vector_sensor_imu.csv
 data/acoustic/inventory*.csv
 data/acoustic/raw/**
+# Clock corrections (src/vineyard/clocks.py): track the log of annotation
+# time shifts; the annotation backups it names stay local
+!/data/acoustic/annotations_clock.json
+data/acoustic/backups/
