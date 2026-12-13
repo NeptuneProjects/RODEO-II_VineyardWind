@@ -75,7 +75,6 @@ class LocalizationConfig(BaseModel):
     filt_type: str | None = None
     filt_freq: list[float] | float | None = None
     snr_window_s: float = 5.0
-    noise_correction: str = "rayleigh"
     var_tdoa: float | None = None
     source_north: bool = True
 
@@ -668,7 +667,6 @@ def localize(config: LocalizationConfig) -> None:
             filt_type=config.filt_type,
             filt_freq=config.filt_freq,
             window_s=config.snr_window_s,
-            noise_correction=config.noise_correction,
         )
 
     df = localize_tdoa_data(df, config.sensor_data, var_tdoa=var_tdoa)

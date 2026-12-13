@@ -153,31 +153,88 @@ channel = 0
 type1 = { start = "2023-12-01T23:14:26.25", end = "2023-12-01T23:14:28.00" }
 type2 = { start = "2023-12-01T22:25:55.08", end = "2023-12-01T22:25:56.39" }
 
+# Blind CFAR detector (src/vineyard/cfar.py); its settings are synced from
+# [detectability]. delta_db is the threshold offset above the running-median
+# noise level that gives 20 false alarms per hour of pile driving on the
+# denoised channel, about 5% of the call rate
+# (reports/evaluation/detectability_summary.csv, target_fa_per_hour = 20).
 [process.whale_detection]
 sensors = [
-    { name = "3dvha", distance_s = 7.0, threshold = 0.32 },
-    { name = "vla1", distance_s = 7.0, threshold = 0.27 },
-    { name = "vla2", distance_s = 7.0, threshold = 0.24 },
+    { name = "3dvha", delta_db = 17.75 },
+    { name = "vla1", delta_db = 11.25 },
+    { name = "vla2", delta_db = 20.0 },
 ]
 channel = 5
-filt_type = "bandpass"
+filt_type = "bandpass"   # causal filter used to time each call, as in the SNR and TDOA code
 filt_freq = [15.0, 50.0] # Hz
 output_file = "data/acoustic/whale_detections.csv"
 
 [evaluation]
 annotations_file = "data/acoustic/annotations_cleaned.csv"
-detections_file = "data/acoustic/whale_detections.csv"
 report_dir = "reports/evaluation/"
-time_window_s = 2.0
-max_travel_s = 4.0
-min_sensors = 2
 pc_data_dir = "data/acoustic/denoised/"
 template_duration_s = 1.0
 f_low_hz = 19.0                                            # Hz (type2 chirp lower bound)
 f_high_hz = 24.0                                           # Hz (type2 chirp upper bound)
 
-[evaluation.pr_sweep]
-output = "reports/evaluation/pr_curve_data.csv"
+# Self-nulling of whale calls by denoising (reports/self_nulling_derivation.md).
+# Sensors, hydrophone channels, data directory, whale templates and
+# annotations are synced from [process.denoise], [process.whale_template]
+# and [evaluation].
+[self_nulling]
+channels = { original = 0, denoised = 1, rejected = 2 }  # channels of {sensor}.h5
+call_type = "type2"
+band_hz = [15.0, 30.0]
+filter_order = 4
+dec_factor = 25
+call_window_s = [-1.0, 1.5]                               # re manual TOA
+null_window_s = [-5.5, -3.0]                              # re manual TOA
+pad_s = 3.0
+n_boot = 2000
+block_length = 5                                          # calls per bootstrap block
+seed = 0
+output_calls = "reports/evaluation/self_nulling_calls.csv"
+output_summary = "reports/evaluation/self_nulling_summary.csv"
+
+[self_nulling.injection]
+levels_db = [-10.0, -5.0, 0.0, 5.0, 10.0]                 # re median piling call energy
+n_realizations = 2
+ini_s = 9.7
+ini_jitter_s = 1.5
+snippet_window_s = [-0.5, 2.0]
+snippet_taper = 0.2
+n_source_calls = 30
+source_after_piling_s = 30.0
+edge_guard_s = 10.0
+context_strikes = 3
+seed = 0
+max_workers = 8                                           # about 2.5 GB each
+output_calls = "reports/evaluation/self_nulling_injection_calls.csv"
+output_summary = "reports/evaluation/self_nulling_injection_summary.csv"
+
+# Blind detection of calls before and after denoising (Q1). The detector knows
+# only the expected inter-call and strike intervals; annotations are used for
+# scoring. Data directory, sensors and annotations are synced from
+# [process.denoise] and [evaluation].
+[detectability]
+channels = { original = 3, denoised = 5 }                 # type 2 matched-filter output in {sensor}_pc.h5
+band_hz = [15.0, 50.0]                                    # detector band
+ini_s = 9.5                                               # expected inter-call interval (prior)
+strike_interval_s = 1.37                                  # expected strike interval (prior)
+noise_window_s = 30.0                                     # half-width of the running-median noise level (~6 INIs, ~44 strikes)
+merge_fraction = 0.5                                      # merge peaks closer than this x ini_s
+match_tolerance_s = 0.5                                   # scoring tolerance around each annotation
+delta_db = [0.0, 25.0, 0.25]                              # threshold offsets swept: start, stop, step
+fa_rates_per_hour = [20.0, 30.0, 60.0, 120.0]             # comparison points (20 = pipeline operating point)
+n_boot = 2000
+block_length = 5                                          # calls per bootstrap block
+seed = 0
+envelope_dir = "data/acoustic/detectability"
+output_sweep = "reports/evaluation/detectability_sweep.csv"
+output_summary = "reports/evaluation/detectability_summary.csv"
+output_calls = "reports/evaluation/detectability_calls.csv"
+operating_fa_per_hour = 20.0                              # operating point (false alarms ~5% of the ~375 calls/h); the pipeline uses the same offsets
+output_table = "reports/evaluation/detection_table.csv"   # Table 2
 
 [tdoa]
 raw_localization_file = "data/acoustic/tdoa/localization_raw.csv"
@@ -249,11 +306,6 @@ sensor_name = "vla1"
 strike_indices = [30, 1900, 2908]
 output_dir = "reports/figures/strike_templates/"
 
-[plotting.pr_curve]
-pr_curve_data = "reports/evaluation/pr_curve_data.csv"
-# output = "reports/figures/pr_curve.png"
-output = "reports/scirep/figure05.png"
-
 [plotting.tdoa_sensitivity]
 query_bearing_deg = 330.0
 output = "reports/scirep/figure06.png"
@@ -278,6 +330,25 @@ snr_file = "reports/evaluation/snr_comparison.csv"
 noise_reduction_dir = "data/acoustic/denoised"
 # output = "reports/figures/snr_comparison.png"
 output = "reports/scirep/figure08.png"
+
+[plotting.snr_timeline]
+calls_file = "reports/evaluation/snr_denoising_calls.csv"
+strikes_file = "reports/evaluation/strike_levels.csv"
+output = "reports/figures/snr_timeline.png"
+
+[plotting.strike_reduction]
+strikes_file = "reports/evaluation/strike_levels.csv"
+output = "reports/figures/strike_reduction.png"
+
+[plotting.detectability]
+sweep_file = "reports/evaluation/detectability_sweep.csv"
+summary_file = "reports/evaluation/detectability_summary.csv"
+calls_file = "reports/evaluation/detectability_calls.csv"
+strikes_file = "reports/evaluation/strike_levels.csv"
+fa_rate_per_hour = 20.0                                   # operating point (5% rule); one of [detectability].fa_rates_per_hour
+fa_rates_per_hour = [20.0, 60.0, 120.0]
+output_timeline = "reports/figures/detection_timeline.png"
+output_curves = "reports/figures/detection_curves.png"
 
 [plotting.whale_tracking]
 whale_data = "data/acoustic/tdoa/localization.csv"

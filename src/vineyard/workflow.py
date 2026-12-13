@@ -8,15 +8,17 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from vineyard.detectability import DetectabilityConfig, run_detectability
 from vineyard.etl import ETLConfig, run_etl
-from vineyard.evaluate import (
-    EvaluationConfig,
-    run_evaluation,
-    run_pr_sweep,
-)
+from vineyard.evaluate import EvaluationConfig, run_evaluation
 from vineyard.figures import PlottingConfig, make_figures
 from vineyard.process import ProcessConfig, detect_whale_calls, process_data
 from vineyard.doa import localize_farfield
+from vineyard.self_nulling import (
+    SelfNullingConfig,
+    run_injection_test,
+    run_self_nulling,
+)
 from vineyard.tdoa import LocalizationConfig
 
 
@@ -37,6 +39,10 @@ class Config(BaseModel):
     tdoa_config: LocalizationConfig = Field(alias="tdoa")
     plotting_config: PlottingConfig = Field(alias="plotting")
     evaluation_config: EvaluationConfig | None = Field(default=None, alias="evaluation")
+    self_nulling_config: SelfNullingConfig | None = Field(default=None, alias="self_nulling")
+    detectability_config: DetectabilityConfig | None = Field(
+        default=None, alias="detectability"
+    )
 
     @model_validator(mode="after")
     def sync_attributes(self) -> "Config":
@@ -84,6 +90,18 @@ class Config(BaseModel):
                 )
             if self.plotting_config.whale_tracking.time_ranges is None:
                 self.plotting_config.whale_tracking.time_ranges = (
+                    self.process_config.time_ranges
+                )
+
+        if self.plotting_config.snr_timeline is not None:
+            if self.plotting_config.snr_timeline.time_ranges is None:
+                self.plotting_config.snr_timeline.time_ranges = (
+                    self.process_config.time_ranges
+                )
+
+        if self.plotting_config.strike_reduction is not None:
+            if self.plotting_config.strike_reduction.time_ranges is None:
+                self.plotting_config.strike_reduction.time_ranges = (
                     self.process_config.time_ranges
                 )
 
@@ -150,33 +168,67 @@ class Config(BaseModel):
                     self.process_config.template_config.window_size
                 )
 
-        if (
-            self.evaluation_config is not None
-            and self.evaluation_config.pr_sweep is not None
-        ):
-            ps = self.evaluation_config.pr_sweep
+        if self.self_nulling_config is not None:
+            sn = self.self_nulling_config
+            dn = self.process_config.denoise_config
+            if sn.data_dir is None:
+                sn.data_dir = dn.denoised_data
+            if sn.sensors is None:
+                sn.sensors = [s["name"] for s in dn.sensors]
+            if sn.hydrophone_channels is None:
+                sn.hydrophone_channels = {s["name"]: s["channel"] for s in dn.sensors}
+            if sn.whale_template_file is None:
+                sn.whale_template_file = (
+                    self.process_config.whale_template_config.template_data
+                )
+            if sn.annotations_file is None and self.evaluation_config is not None:
+                sn.annotations_file = self.evaluation_config.annotations_file
+
+        if self.detectability_config is not None:
+            dc = self.detectability_config
+            dn = self.process_config.denoise_config
+            if dc.data_dir is None:
+                dc.data_dir = dn.denoised_data
+            if dc.sensors is None:
+                dc.sensors = [s["name"] for s in dn.sensors]
+            if dc.annotations_file is None and self.evaluation_config is not None:
+                dc.annotations_file = self.evaluation_config.annotations_file
+
+            # The pipeline detector is the same blind CFAR detector as Q1
             wd = self.process_config.whale_detection_config
             if wd is not None:
-                if ps.sensors is None:
-                    ps.sensors = wd.sensors
-                # Always align these with the detector so the sweep is comparable
-                ps.denoised_channel = wd.channel
-                if wd.filt_type is not None:
-                    ps.filt_type = wd.filt_type
-                if wd.filt_freq is not None:
-                    ps.filt_freq = wd.filt_freq
-            if ps.pc_data_dir is None:
-                ps.pc_data_dir = self.evaluation_config.pc_data_dir
-            ps.match_window_s = self.evaluation_config.time_window_s
+                for key in (
+                    "band_hz",
+                    "filter_order",
+                    "bin_s",
+                    "chunk_s",
+                    "pad_s",
+                    "noise_window_s",
+                    "noise_step_s",
+                    "ini_s",
+                    "merge_fraction",
+                ):
+                    if getattr(wd, key) is None:
+                        setattr(wd, key, getattr(dc, key))
 
         return self
 
 
 def run_workflow(
-    command: Literal["run", "etl", "process", "localize", "plot", "detect", "evaluate"],
+    command: Literal[
+        "run",
+        "etl",
+        "process",
+        "localize",
+        "plot",
+        "detect",
+        "evaluate",
+        "selfnull",
+        "detectability",
+    ],
     config_path: Path,
     show: bool = False,
-    prsweep: bool = False,
+    inject: bool = False,
 ) -> Config:
     """Run the ETL workflow with the given config file.
 
@@ -185,9 +237,14 @@ def run_workflow(
             processing steps, 'etl' executes only the ETL step, 'process'
             executes only the processing step, 'localize' executes only
             the TDOA estimation step, 'plot' generates the figures, 'detect'
-            runs only the whale call detection step, and 'evaluate' runs
-            detection performance evaluation.
+            runs only the whale call detection step, 'evaluate' estimates
+            the SNR and timing uncertainty of the annotated calls, 'selfnull' estimates
+            self-nulling of the whale calls by denoising, and 'detectability'
+            compares detection probability before and after denoising at a
+            fixed false-alarm probability.
         config_path: Path to the TOML configuration file.
+        show: Display generated figures.
+        inject: With 'selfnull', also run the injection test.
 
     Returns:
         The loaded ConfigModel instance.
@@ -211,6 +268,12 @@ def run_workflow(
             config.evaluation_config,
             config.process_config.time_ranges,
         ),
+        "selfnull": lambda config: run_self_nulling(
+            config.self_nulling_config, config.process_config
+        ),
+        "detectability": lambda config: run_detectability(
+            config.detectability_config, config.process_config.time_ranges
+        ),
     }
 
     with open(config_path, "rb") as f:
@@ -219,23 +282,17 @@ def run_workflow(
     if command not in COMMAND_REGISTRY:
         raise ValueError(f"Invalid command: {command}")
 
+    if command == "selfnull" and config.self_nulling_config is None:
+        raise ValueError("'selfnull' requires [self_nulling] in config.toml")
+    if command == "detectability" and config.detectability_config is None:
+        raise ValueError("'detectability' requires [detectability] in config.toml")
+    if inject and command != "selfnull":
+        raise ValueError("--inject is only valid with the 'selfnull' command")
+
     COMMAND_REGISTRY[command](config)
 
-    if prsweep:
-        if command != "evaluate":
-            raise ValueError("--prsweep is only valid with the 'evaluate' command")
-        if (
-            config.evaluation_config is None
-            or config.evaluation_config.pr_sweep is None
-        ):
-            raise ValueError(
-                "--prsweep requires [evaluation.pr_sweep] to be configured in config.toml"
-            )
-        run_pr_sweep(
-            config.evaluation_config.pr_sweep,
-            config.evaluation_config.annotations_file,
-            config.process_config.time_ranges,
-        )
+    if inject:
+        run_injection_test(config.self_nulling_config, config.process_config)
 
     return config
 
@@ -245,15 +302,27 @@ def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["run", "etl", "process", "localize", "plot", "detect", "evaluate"],
+        choices=[
+            "run",
+        "etl",
+        "process",
+        "localize",
+        "plot",
+        "detect",
+        "evaluate",
+        "selfnull",
+        "detectability",
+        ],
         help=(
             "The workflow command to execute. 'run' executes both ETL and "
             "processing steps, 'etl' executes only the ETL step, 'process' "
             "executes only the processing step, 'localize' executes only "
             "the TDOA estimation step, 'plot' generates the figures, "
-            "'detect' runs only the whale call detection step (denoised and "
-            "raw channels if configured), and 'evaluate' runs detection "
-            "performance evaluation."
+            "'detect' runs the blind whale call detector on the denoised "
+            "channel, 'evaluate' estimates the SNR and "
+            "timing uncertainty of the annotated calls, 'selfnull' estimates "
+            "self-nulling, and "
+            "'detectability' compares detection before and after denoising."
         ),
     )
     parser.add_argument(
@@ -271,15 +340,20 @@ def main() -> None:
         help="Whether to display the generated figures after saving.",
     )
     parser.add_argument(
-        "--prsweep",
+        "--inject",
         action="store_true",
         help=(
-            "When used with 'evaluate', run a full detection threshold sweep "
-            "and save PR curve data to the path configured in [evaluation.pr_sweep]."
+            "When used with 'selfnull', also run the injection test configured "
+            "in [self_nulling.injection]."
         ),
     )
     args = parser.parse_args()
-    run_workflow(args.command, args.config, show=args.show, prsweep=args.prsweep)
+    run_workflow(
+        args.command,
+        args.config,
+        show=args.show,
+        inject=args.inject,
+    )
 
 
 if __name__ == "__main__":

@@ -238,7 +238,6 @@ def localize_farfield(config: LocalizationConfig) -> None:
             filt_type=config.filt_type,
             filt_freq=config.filt_freq,
             window_s=config.snr_window_s,
-            noise_correction=config.noise_correction,
         )
 
     df = localize_doa_data(df, config.sensor_data, var_tdoa=var_tdoa)

@@ -7,7 +7,8 @@ import h5py
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.signal import ShortTimeFFT, find_peaks, get_window, hilbert
+import polars as pl
+from scipy.signal import ShortTimeFFT, get_window, hilbert
 from tritonoa.data.reader import read_hdf5, read_hdf5_group
 from tritonoa.data.stream import DataStream
 
@@ -50,6 +51,9 @@ def plot_denoising(
     nperseg: int = 16384,
     hop: int = 8192,
     flim: list[float] | None = None,
+    detector_summary_file: Path | None = None,
+    detector_config_file: Path | None = None,
+    fa_rate_per_hour: float = 20.0,
 ) -> plt.Figure:
 
     if not flim:
@@ -65,6 +69,19 @@ def plot_denoising(
         filt_freq=filt_freq,
     )
 
+    detector = None
+    if detector_summary_file is not None and detector_config_file is not None:
+        template = whale_ds.data[0]
+        detector = _cfar_overlay(
+            sensor,
+            detector_summary_file,
+            detector_config_file,
+            fa_rate_per_hour,
+            float(np.sum(np.abs(template) ** 2)),
+            time_start,
+            time_end,
+        )
+
     # Create main figure with two subfigures side-by-side
     fig = plt.figure(figsize=(10, 6))
     subfigs = fig.subfigures(nrows=1, ncols=2, wspace=-0.12)
@@ -76,6 +93,7 @@ def plot_denoising(
         subfig=subfigs[0],
         freq_time_start=freq_time_start,
         freq_time_end=freq_time_end,
+        detector=detector,
     )
     plot_denoising_freq(
         ds.trim(freq_time_start, freq_time_end),
@@ -87,6 +105,56 @@ def plot_denoising(
     )
 
     return fig
+
+
+def _cfar_overlay(
+    sensor: str,
+    summary_file: Path,
+    config_file: Path,
+    fa_rate_per_hour: float,
+    template_energy: float,
+    time_start: np.datetime64,
+    time_end: np.datetime64,
+) -> dict[str, dict]:
+    """Blind CFAR detector on both matched-filter channels over a time window.
+
+    Uses the whole-record envelope cached by the detectability analysis (so the
+    running-median noise level has its full context at the window edges) and
+    the offsets that give fa_rate_per_hour during pile driving. Envelope and
+    threshold are divided by the template energy, as in the plotted panels.
+    """
+    # imported here: vineyard.detectability imports vineyard.process, which
+    # imports this package
+    from vineyard.detectability import detect, noise_level
+    from vineyard.figures.detectability import _detector_config
+
+    cfg = _detector_config(config_file)
+    z = np.load(cfg.envelope_dir / f"{sensor}_envelope_full.npz")
+    t0 = np.datetime64(str(z["t_start"]), "us")
+    bin_s = float(z["bin_s"])
+    summary = pl.read_csv(summary_file).filter(
+        (pl.col("sensor") == sensor) & (pl.col("target_fa_per_hour") == fa_rate_per_hour)
+    )
+    n = len(z["denoised"])
+    t = t0 + (np.arange(n) * bin_s * 1e6).astype(np.int64).astype("timedelta64[us]")
+    win = (t >= np.datetime64(time_start, "us")) & (t <= np.datetime64(time_end, "us"))
+    out = {}
+    for ch in ("original", "denoised"):
+        delta = summary.filter(pl.col("channel") == ch)["delta_db"][0]
+        env = z[ch]
+        level = noise_level(env, bin_s, cfg)
+        peaks = detect(env, level, delta, bin_s, cfg)
+        peaks = peaks[win[peaks]]
+        out[ch] = {
+            "time": t[win],
+            "envelope": env[win] / template_energy,
+            "threshold": level[win] * 10 ** (delta / 20) / template_energy,
+            "det_time": t[peaks],
+            "det_value": env[peaks] / template_energy,
+            "delta_db": delta,
+            "fa_rate_per_hour": fa_rate_per_hour,
+        }
+    return out
 
 
 def plot_denoising_freq(
@@ -218,8 +286,10 @@ def plot_denoising_time(
     subfig: plt.Figure | None = None,
     freq_time_start: np.datetime64 | None = None,
     freq_time_end: np.datetime64 | None = None,
+    detector: dict[str, dict] | None = None,
 ) -> plt.Figure:
-    fs = signal_ds.stats.sampling_rate
+    """Waveforms (a, b) and matched-filter envelopes (c, d) with the blind CFAR
+    detector's threshold and detections."""
     time = signal_ds.time_vector
     template = template_ds.data[0]
     template_energy = np.sum(np.abs(template) ** 2)
@@ -245,8 +315,7 @@ def plot_denoising_time(
             "ylim": (0, 2.1),
             "title": "Matched filter output with original signal",
             "color": "tab:blue",
-            "threshold": 1.2,
-            "distance": 7.0,
+            "channel": "original",
         },
         {
             "data": np.abs(hilbert(signal_ds.data[5] / template_energy)),
@@ -254,8 +323,7 @@ def plot_denoising_time(
             "ylim": (0, 2.1),
             "title": "Matched filter output with denoised signal",
             "color": "tab:green",
-            "threshold": 0.27,
-            "distance": 7.0,
+            "channel": "denoised",
         },
     ]
 
@@ -269,7 +337,11 @@ def plot_denoising_time(
     last_row = len(plotting_data) - 1
 
     for i, (ax, plot_data) in enumerate(zip(axes, plotting_data)):
-        ax.plot(time, plot_data["data"], color=plot_data["color"])
+        if detector is not None and "channel" in plot_data:
+            d = detector[plot_data["channel"]]
+            ax.plot(d["time"], d["envelope"], color=plot_data["color"], lw=0.6)
+        else:
+            ax.plot(time, plot_data["data"], color=plot_data["color"])
         if freq_time_start and freq_time_end:
             ax.axvspan(
                 freq_time_start.astype("datetime64[ms]").astype(object),
@@ -297,49 +369,26 @@ def plot_denoising_time(
         else:
             ax.set_xlabel("Time (UTC)")
 
-        if i == last_row - 1:
-            peaks, _ = find_peaks(
-                plot_data["data"],
-                height=plot_data["threshold"],
-                distance=plot_data["distance"] * fs,
-            )
-            ax.axhline(
-                plot_data["threshold"],
+        if detector is not None and "channel" in plot_data:
+            d = detector[plot_data["channel"]]
+            ax.plot(
+                d["time"],
+                d["threshold"],
                 color="tab:red",
                 linestyle="--",
-                label="Detection threshold",
+                label=f"Detection threshold ({d['fa_rate_per_hour']:g} false alarms/h)",
             )
             ax.plot(
-                time[peaks],
-                plot_data["data"][peaks],
+                d["det_time"],
+                d["det_value"],
                 "x",
                 color="tab:red",
                 label="Detections",
             )
-            ax.legend(
-                loc="lower left",
-                framealpha=1.0,
-                borderpad=0.2,
-            )
-        if i == last_row:
-            peaks, _ = find_peaks(
-                plot_data["data"],
-                height=plot_data["threshold"],
-                distance=plot_data["distance"] * fs,
-            )
-            ax.axhline(
-                plot_data["threshold"],
-                color="tab:red",
-                linestyle="--",
-                label="Detection threshold",
-            )
-            ax.plot(
-                time[peaks],
-                plot_data["data"][peaks],
-                "x",
-                color="tab:red",
-                label="Peaks",
-            )
+            top = 1.08 * max(d["threshold"].max(), d["envelope"].max())
+            ax.set_ylim(0, max(top, plot_data["ylim"][1]))
+            if i == last_row:
+                ax.legend(loc="upper left", framealpha=1.0, borderpad=0.2)
 
         add_panel_label(ax, label=chr(97 + i))
 

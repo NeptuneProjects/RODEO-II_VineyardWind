@@ -16,11 +16,13 @@ from pydantic import BaseModel, Field, model_validator
 from rodeo.utils import compute_array_size, initialize_julia
 from scipy.signal import find_peaks, hilbert
 from tqdm import tqdm
-from tritonoa.data.reader import read_and_process, read_hdf5
+from tritonoa.data.reader import read_and_process, read_hdf5, read_hdf5_stats
 from tritonoa.data.signal import taper
+from tritonoa.data.stream import DataStream
 from tritonoa.data.time import TIME_CONVERSION_FACTOR, TIME_PRECISION
 
 import vineyard.readers as readers
+from vineyard import cfar
 from vineyard.figures.templates import plot_template
 from vineyard.process_utils import (
     enforce_same_size,
@@ -119,10 +121,44 @@ class TemplateConfig(BaseModel):
 
 
 class WhaleDetectionConfig(BaseModel):
+    """Blind CFAR detection of whale calls on the matched-filter output.
+
+    The detector (vineyard.cfar) decides which envelope peaks are calls; each
+    call is then timed on the causally filtered envelope used by the SNR and
+    TDOA-uncertainty code (filt_type, filt_freq), refined to sub-sample
+    precision.
+
+    Attributes:
+        sensors: Per-sensor settings, {name, delta_db}; delta_db is the
+            threshold offset above the running-median noise level (dB).
+        channel: Channel of {sensor}_pc.h5 to detect on.
+        filt_type, filt_freq: Causal filter applied before timing, the same
+            one estimate_detection_snr and the TDOA uncertainty apply.
+        band_hz, filter_order, bin_s, chunk_s, pad_s, noise_window_s,
+            noise_step_s, ini_s, merge_fraction: CFAR detector settings, synced
+            from [detectability] so both use the same detector.
+        timing_window_s: Half-width of the search for the causal envelope peak
+            about each detection (s).
+        timing_pad_s: Data read before the timing window so the causal filter
+            has settled (s).
+        output_file: Detections CSV.
+    """
+
     sensors: list[dict] | None = None
     channel: int = 5
     filt_type: str | None = None
     filt_freq: float | Sequence[float] | None = None
+    band_hz: tuple[float, float] | None = None
+    filter_order: int | None = None
+    bin_s: float | None = None
+    chunk_s: float | None = None
+    pad_s: float | None = None
+    noise_window_s: float | None = None
+    noise_step_s: float | None = None
+    ini_s: float | None = None
+    merge_fraction: float | None = None
+    timing_window_s: float = 0.25
+    timing_pad_s: float = 5.0
     output_file: Path = "data/acoustic/whale_detections.csv"
 
 
@@ -226,6 +262,152 @@ class Record:
             grp.create_dataset("shifts", data=self.shifts)
 
 
+@dataclass
+class RollingTemplate:
+    """Strike template for one reference strike, and how it was built.
+
+    Attributes:
+        padded_template: Template zero-padded or trimmed to the stored length.
+        start_sample: First sample of the template placement in the data.
+        end_sample: End sample (exclusive) of the template placement.
+        template: Unpadded template (median of the aligned traces).
+        traces: Aligned traces whose median forms the template.
+        reference_ind: Position of the reference strike within ``traces``.
+        window_start: First strike index of the rolling window.
+        window_end: End strike index (exclusive) of the rolling window.
+    """
+
+    padded_template: np.ndarray
+    start_sample: int
+    end_sample: int
+    template: np.ndarray
+    traces: np.ndarray
+    reference_ind: int
+    window_start: int
+    window_end: int
+
+
+def rolling_window_bounds(i: int, num_strikes: int, window_size: int) -> tuple[int, int]:
+    """Strike index range [start, end) of the rolling window for strike i.
+
+    For the first window_size // 2 strikes the window is [0, window_size); for
+    the last window_size // 2 it is [num_strikes - window_size, num_strikes);
+    otherwise it is [i - window_size // 2, i + window_size // 2).
+    """
+    half_window = window_size // 2
+    if i < half_window:
+        return 0, min(window_size, num_strikes)
+    if i >= num_strikes - half_window:
+        return max(0, num_strikes - window_size), num_strikes
+    return i - half_window, i + half_window
+
+
+def compute_rolling_template(
+    ds,
+    strike_index: pl.DataFrame,
+    corr_matrix: np.ndarray,
+    i: int,
+    buffer_start: float,
+    buffer_end: float,
+    window_size: int,
+    max_template_length: int,
+) -> RollingTemplate:
+    """Build the strike template for reference strike i.
+
+    The traces of the strikes in the rolling window are aligned to the
+    window's anchor trace (highest median correlation in ``corr_matrix``),
+    and the template is their sample-wise median. The template is then
+    aligned to the data at strike i to give its placement.
+
+    Args:
+        ds: DataStream (or object with ``data``, ``stats.sampling_rate``,
+            ``stats.time_init`` and ``num_samples``) holding the filtered,
+            calibrated data whose first sample is the strike-index reference.
+        strike_index: Strike index for this sensor, with start_time, end_time
+            and global_sample columns, in strike order.
+        corr_matrix: Strike-to-strike correlation matrix for this sensor.
+        i: Row of the reference strike in ``strike_index``.
+        buffer_start: Seconds before the strike peak in the placement window.
+        buffer_end: Seconds after the strike peak in the placement window.
+        window_size: Number of strikes in the rolling window.
+        max_template_length: Stored template length in samples.
+
+    Returns:
+        RollingTemplate for strike i.
+    """
+    fs = ds.stats.sampling_rate
+    window_start, window_end = rolling_window_bounds(i, len(strike_index), window_size)
+    template_inds = list(range(window_start, window_end))
+
+    # Anchor trace to which all other traces in the window are aligned.
+    corr_matrix_window = corr_matrix[window_start:window_end, window_start:window_end]
+    anchor_index = get_anchor_trace(corr_matrix_window)
+    anchor_trace = extract_trace(
+        ds,
+        np.datetime64(strike_index.item(template_inds[anchor_index], "start_time")),
+        np.datetime64(strike_index.item(template_inds[anchor_index], "end_time")),
+    )
+
+    traces = []
+    for idx, j in enumerate(template_inds):
+        tr_start = np.datetime64(strike_index.item(j, "start_time"))
+        tr_end = np.datetime64(strike_index.item(j, "end_time"))
+
+        if idx == anchor_index:
+            aligned_tr = anchor_trace
+        else:
+            tr = extract_trace(ds, tr_start, tr_end)
+            shift_samples = sample_delay(anchor_trace, tr)
+            shift_seconds = shift_samples / fs
+
+            aligned_tr = extract_trace(
+                ds,
+                tr_start
+                - np.timedelta64(
+                    int(shift_seconds * TIME_CONVERSION_FACTOR), TIME_PRECISION
+                ),
+                tr_end
+                - np.timedelta64(
+                    int(shift_seconds * TIME_CONVERSION_FACTOR), TIME_PRECISION
+                ),
+            )
+
+        if i == j:
+            reference_ind = idx
+
+        traces.append(aligned_tr)
+
+    # Template is the median of the aligned traces.
+    traces = np.array(enforce_same_size(traces))
+    template = np.median(traces, axis=0)
+
+    # Align the template to the data in the window where it will be placed.
+    start_index, end_index = _get_window_inds(
+        fs, strike_index.item(i, "global_sample"), buffer_start, buffer_end
+    )
+    original_trace = ds.data[0, start_index:end_index]
+    min_length = min(len(original_trace), len(template))
+    ref_shift = sample_delay(original_trace[:min_length], template[:min_length])
+
+    template_length = len(template)
+    if template_length < max_template_length:
+        padded_template = np.full(max_template_length, 0.0)
+        padded_template[:template_length] = template
+    else:
+        padded_template = template[:max_template_length]
+
+    return RollingTemplate(
+        padded_template=padded_template,
+        start_sample=start_index + ref_shift,
+        end_sample=end_index + ref_shift,
+        template=template,
+        traces=traces,
+        reference_ind=reference_ind,
+        window_start=window_start,
+        window_end=window_end,
+    )
+
+
 def _build_sensor_templates_rolling(
     ds,
     strike_index: pl.DataFrame,
@@ -259,7 +441,6 @@ def _build_sensor_templates_rolling(
     """
     num_strikes = len(strike_index)
     max_template_length = int((buffer_start + buffer_end) * ds.stats.sampling_rate)
-    half_window = window_size // 2
     fs = ds.stats.sampling_rate
 
     # Initialize HDF file and datasets
@@ -288,112 +469,36 @@ def _build_sensor_templates_rolling(
             total=num_strikes,
             unit="strike",
         ):
-            # Determine window boundaries with constant window size
-            # For the first half_window strikes, use [0, window_size)
-            # For the last half_window strikes, use [num_strikes - window_size, num_strikes)
-            # For middle strikes, use [i - half_window, i + half_window)
-            if i < half_window:
-                window_start = 0
-                window_end = min(window_size, num_strikes)
-            elif i >= num_strikes - half_window:
-                window_start = max(0, num_strikes - window_size)
-                window_end = num_strikes
-            else:
-                window_start = i - half_window
-                window_end = i + half_window
-
-            # Get indices of strikes in the window
-            template_inds = list(range(window_start, window_end))
-
-            # STEP 1: Get the anchor trace to which all other traces in window
-            # will be initially aligned.
-            corr_matrix_window = corr_matrix[
-                window_start:window_end, window_start:window_end
-            ]
-            anchor_index = get_anchor_trace(corr_matrix_window)
-            anchor_trace = extract_trace(
+            rt = compute_rolling_template(
                 ds,
-                np.datetime64(
-                    strike_index.item(template_inds[anchor_index], "start_time")
-                ),
-                np.datetime64(
-                    strike_index.item(template_inds[anchor_index], "end_time")
-                ),
-            )
-
-            traces = []
-            for idx, j in enumerate(template_inds):
-                tr_start = np.datetime64(strike_index.item(j, "start_time"))
-                tr_end = np.datetime64(strike_index.item(j, "end_time"))
-
-                if idx == anchor_index:
-                    aligned_tr = anchor_trace
-                else:
-                    tr = extract_trace(ds, tr_start, tr_end)
-                    shift_samples = sample_delay(anchor_trace, tr)
-                    shift_seconds = shift_samples / fs
-
-                    aligned_tr = extract_trace(
-                        ds,
-                        tr_start
-                        - np.timedelta64(
-                            int(shift_seconds * TIME_CONVERSION_FACTOR), TIME_PRECISION
-                        ),
-                        tr_end
-                        - np.timedelta64(
-                            int(shift_seconds * TIME_CONVERSION_FACTOR), TIME_PRECISION
-                        ),
-                    )
-
-                if i == j:
-                    reference_ind = idx
-
-                traces.append(aligned_tr)
-
-            # STEP 4: Compute final template from template-aligned traces
-            traces = np.array(enforce_same_size(traces))
-            template = np.median(traces, axis=0)
-
-            # Get window indices for this strike
-            start_index, end_index = _get_window_inds(
-                ds.stats.sampling_rate,
-                strike_index.item(i, "global_sample"),
+                strike_index,
+                corr_matrix,
+                i,
                 buffer_start,
                 buffer_end,
+                window_size,
+                max_template_length,
             )
 
-            # Extract the ORIGINAL trace from the SAME window we'll use for placement
-            original_trace = ds.data[0, start_index:end_index]
-
-            # Ensure both signals are the same length for accurate cross-correlation
-            min_length = min(len(original_trace), len(template))
-            original_trace_trimmed = original_trace[:min_length]
-            template_trimmed = template[:min_length]
-
-            ref_shift = sample_delay(original_trace_trimmed, template_trimmed)
-
-            # Pad or trim template to match max_template_length
-            template_length = len(template)
-            if template_length < max_template_length:
-                padded_template = np.full(max_template_length, 0.0)
-                padded_template[:template_length] = template
-            else:
-                padded_template = template[:max_template_length]
-
-            g["data"][i, :] = padded_template
-            g["start_sample"][i] = start_index + ref_shift
-            g["end_sample"][i] = end_index + ref_shift
+            g["data"][i, :] = rt.padded_template
+            g["start_sample"][i] = rt.start_sample
+            g["end_sample"][i] = rt.end_sample
 
             if plot_dir:
-                time = np.arange(len(template)) / fs
+                time = np.arange(len(rt.template)) / fs
                 title = (
                     f"{name.upper()} - Strike {i} - {strike_index.item(i, 'start_time')}\n"
-                    f"Rolling Window: [{window_start}, {window_end})"
+                    f"Rolling Window: [{rt.window_start}, {rt.window_end})"
                 )
                 savepath = plot_dir / name
                 savepath.mkdir(parents=True, exist_ok=True)
                 fig = plot_template(
-                    time, traces, template, reference_ind, title=title, ylim=ylim
+                    time,
+                    rt.traces,
+                    rt.template,
+                    rt.reference_ind,
+                    title=title,
+                    ylim=ylim,
                 )
                 fig.savefig(
                     savepath / f"{name}_strike_{i:04d}_template.png",
@@ -784,39 +889,87 @@ def denoise_strikes(
     )
 
 
+def _time_detections(
+    data: h5py.Dataset,
+    stats,
+    config: WhaleDetectionConfig,
+    channel: int,
+    centres: NDArray[np.intp],
+) -> tuple[NDArray[np.intp], NDArray]:
+    """Sample index and refined time of the causal envelope peak about each centre."""
+    fs = float(stats.sampling_rate)
+    half = round(config.timing_window_s * fs)
+    pad = round(config.timing_pad_s * fs)
+    samples = np.empty(len(centres), dtype=np.intp)
+    times = np.empty(len(centres), dtype="datetime64[us]")
+    for k, c in enumerate(centres):
+        a = max(0, c - half - pad)
+        b = min(data.shape[1], c + half + 2)
+        ds = readers.process_datastream(
+            DataStream(stats=stats, data=data[channel : channel + 1, a:b]),
+            filt_type=config.filt_type,
+            filt_freq=config.filt_freq,
+        )
+        cf = np.abs(hilbert(ds.data[0]))
+        lo = c - half - a
+        p = lo + int(np.argmax(cf[lo : c + half - a]))
+        t_local = (np.arange(len(cf)) + a) / fs * 1e6
+        t_vec = stats.time_init.astype("datetime64[us]") + t_local.round().astype(
+            np.int64
+        ).astype("timedelta64[us]")
+        samples[k] = a + p
+        times[k] = _refine_peak_times(cf, np.array([p]), t_vec, fs)[0]
+    return samples, times
+
+
 def _detect_on_channel(
     config: WhaleDetectionConfig, data_path: Path, channel: int, output_file: Path
 ) -> None:
     dfs = []
     for sensor in config.sensors:
-        ds = readers.process_datastream(
-            read_hdf5(data_path / f"{sensor['name']}_pc.h5"),
-            filt_type=config.filt_type,
-            filt_freq=config.filt_freq,
-        )
-        fs = ds.stats.sampling_rate
-        cf = np.abs(hilbert(ds.data[channel]))
-        peaks = find_peaks(
-            cf / np.max(cf),
-            height=sensor["threshold"],
-            distance=int(sensor["distance_s"] * fs),
-        )[0]
-        times = _refine_peak_times(cf, peaks, ds.time_vector, fs)
-        del cf, ds
-        gc.collect()
+        with h5py.File(data_path / f"{sensor['name']}_pc.h5", "r") as f:
+            stats = read_hdf5_stats(f)
+            fs = float(stats.sampling_rate)
+            data = f["data"]
+            pad = round(config.pad_s * fs)
+            i0, i1 = pad, data.shape[1] - pad
+            sos = cfar.bandpass_sos(config.band_hz, config.filter_order, fs)
+            env = cfar.binned_envelope(
+                data,
+                channel,
+                i0,
+                i1,
+                fs,
+                sos,
+                config.bin_s,
+                config.chunk_s,
+                config.pad_s,
+            )
+            level = cfar.noise_level(
+                env, config.bin_s, config.noise_window_s, config.noise_step_s
+            )
+            bins = cfar.detect(
+                env,
+                level,
+                sensor["delta_db"],
+                config.bin_s,
+                config.merge_fraction * config.ini_s,
+            )
+            centres = i0 + np.round((bins + 0.5) * config.bin_s * fs).astype(np.intp)
+            samples, times = _time_detections(data, stats, config, channel, centres)
         logger.info(
-            f"Detected {len(peaks)} whale calls on sensor {sensor['name']} "
-            f"(channel {channel})."
+            f"Detected {len(bins)} whale calls on sensor {sensor['name']} "
+            f"(channel {channel}, offset {sensor['delta_db']} dB)."
         )
         dfs.append(
             pl.DataFrame(
                 {
                     "sensor": sensor["name"],
                     "timestamp": times,
-                    "sample": peaks,
+                    "sample": samples,
                     "channel": channel,
-                    "threshold": sensor["threshold"],
-                    "distance_s": sensor["distance_s"],
+                    "delta_db": sensor["delta_db"],
+                    "envelope_db": 20 * np.log10(env[bins] / level[bins]),
                 }
             )
         )
@@ -828,20 +981,34 @@ def _detect_on_channel(
 
 
 def detect_whale_calls(config: WhaleDetectionConfig, data_path: Path) -> None:
-    """Detect whale calls in the dataset using the Hilbert transform and peak finding.
+    """Detect whale calls with the blind CFAR detector (vineyard.cfar).
 
     Args:
         config: WhaleDetectionConfig instance containing the configuration
             for whale call detection.
         data_path: Path to the directory containing the denoised data files.
     """
+    missing = [
+        k
+        for k in (
+            "band_hz",
+            "filter_order",
+            "bin_s",
+            "chunk_s",
+            "pad_s",
+            "noise_window_s",
+            "noise_step_s",
+            "ini_s",
+            "merge_fraction",
+        )
+        if getattr(config, k) is None
+    ]
+    if missing:
+        raise ValueError(
+            f"Whale detection settings {missing} are unset; they are synced from "
+            "[detectability] in config.toml."
+        )
     _detect_on_channel(config, data_path, config.channel, config.output_file)
-
-
-_NOISE_CORRECTIONS: dict[str, float] = {
-    "rayleigh": np.log(2),  # median(env_sq) = mean(env_sq) * ln(2) for Rayleigh envelope
-    "none": 1.0,
-}
 
 
 def estimate_detection_snr(
@@ -854,109 +1021,86 @@ def estimate_detection_snr(
     filt_type: str | None = None,
     filt_freq: float | Sequence[float] | None = None,
     window_s: float = 5.0,
-    noise_correction: float | str = "rayleigh",
+    peak_window_s: tuple[float, float] = (-0.05, 0.05),
 ) -> dict[str, float]:
-    """Estimate SNR and CRLB timing uncertainty for a single whale call detection.
+    """Estimate matched-filter output SNR and CRLB timing uncertainty for one call.
 
-    Loads the pulse-compressed data in a window_s window (+/- window_s) around
-    the detection, computes the amplitude envelope via the Hilbert transform,
-    and partitions it into signal and noise regions.  Noise power is estimated
-    using the median of the squared envelope, which is robust to sparse pile
-    driving transients that survive denoising.  Signal power is the mean
-    squared envelope in the signal window minus the noise floor — this
-    naturally weights a triangular (or any non-flat) envelope correctly,
-    unlike using the peak alone.
+    The matched-filter output y(t) on the pulse-compressed channel is real-valued.
+    Following ISO 18406 (Sec. 3.17), signal and noise are both mean-square
+    quantities, and no model of the noise distribution is needed:
 
-    The signal window spans +/- template_duration_s around the detection peak,
-    covering the full matched-filter output width (about 2 * template_duration_s
-    at the base).
+        peak    = max(y^2) over peak_window_s about detection_time
+        noise   = mean(y^2) over the window_s seconds that end template_duration_s
+                  before the peak window, clear of the call's matched-filter
+                  response
+        snr_p   = (peak - noise) / noise
 
-    Timing uncertainty follows the CRLB for a linear FM chirp in AWGN:
+    For a template that matches the received call, snr_p estimates 2E/N0, the
+    output SNR of the Cramer-Rao bound for delay estimation (Kay 1993):
     sigma_t = 1 / (2 * pi * sqrt(beta_sq * snr_p)), where
     beta_sq = (f_low_hz**2 + f_low_hz*f_high_hz + f_high_hz**2) / 3 is the
-    mean-square bandwidth of the swept band [f_low_hz, f_high_hz].
+    mean-square bandwidth of the swept band [f_low_hz, f_high_hz]. sigma_t is a
+    noise-only lower bound; it does not include multipath, source depth, sound
+    speed, or sensor position errors.
 
     Args:
         pc_path: Path to the pulse-compressed HDF5 file ({sensor}_pc.h5).
         channel: Integer channel index (same value passed to detect_whale_calls).
-        detection_time: Refined peak timestamp from the detection DataFrame.
-        template_duration_s: Duration of the whale call template in seconds.
-            Defines the signal exclusion window for noise estimation.
-        f_low_hz: Lower frequency of the linear FM chirp template (Hz).
-        f_high_hz: Upper frequency of the linear FM chirp template (Hz).
+        detection_time: Detection or annotation time.
+        template_duration_s: Duration of the whale call template in seconds;
+            the half-width of the call's matched-filter response.
+        f_low_hz: Lower frequency of the swept band (Hz).
+        f_high_hz: Upper frequency of the swept band (Hz).
         filt_type: Optional filter type forwarded to process_datastream (should
             match the filter applied during detection).
         filt_freq: Optional filter frequencies forwarded to process_datastream.
-        window_s: Half-width of the data window loaded around the detection (s).
-            Must satisfy window_s > template_duration_s; 5 s is recommended.
-        noise_correction: Divisor applied to median(env_sq) to recover an
-            unbiased estimate of mean(env_sq).  "rayleigh" uses ln(2),
-            appropriate when the bandpass noise envelope is
-            Rayleigh-distributed (Gaussian noise).
-            "none" uses the raw median (distribution-free but biased low).
-            A float value is used directly as the divisor.
+        window_s: Duration of the noise window (s).
+        peak_window_s: Window (s, relative to detection_time) searched for the
+            output peak. The default suits refined detection peaks; annotation
+            times need a wider window because the output peak lags them.
 
     Returns:
         Dict with keys:
-            snr_p       — linear peak signal-to-noise power ratio
+            snr_p       — linear matched-filter output SNR
             sigma_t_s   — 1-sigma single-channel timing uncertainty (s)
             sigma_tdoa_s— 1-sigma TDOA uncertainty between two channels (s)
-            p_noise     — estimated noise power (envelope-squared units)
-            p_signal    — estimated signal power (envelope-squared units)
+            p_noise     — mean-square output over the noise window
+            p_signal    — peak squared output minus p_noise
     """
-    if isinstance(noise_correction, str):
-        if noise_correction not in _NOISE_CORRECTIONS:
-            raise ValueError(
-                f"noise_correction must be one of {list(_NOISE_CORRECTIONS)!r} or a float"
-            )
-        correction = _NOISE_CORRECTIONS[noise_correction]
-    else:
-        correction = float(noise_correction)
+    # Read the slice directly: read_hdf5(start, stop) builds a timestamp for
+    # every sample in the file, which is slow and memory-heavy per call.
+    with h5py.File(pc_path, "r") as f:
+        stats = read_hdf5_stats(f)
+        fs = stats.sampling_rate
 
-    # Load a single sample to obtain file metadata without reading all data.
-    meta = read_hdf5(pc_path, start=0, stop=1)
-    fs = meta.stats.sampling_rate
-    t_file_start = meta.stats.time_init
+        # Convert detection timestamp to sample index within the file.
+        dt_s = (detection_time - stats.time_init) / np.timedelta64(1, "s")
+        t_sample = round(float(dt_s) * fs)
 
-    # Convert detection timestamp to sample index within the file.
-    dt_s = (detection_time - t_file_start) / np.timedelta64(1, "s")
-    peak_sample = int(round(float(dt_s) * fs))
-
-    # Load +/- window_s window, clamped to file bounds.
-    half_win = int(window_s * fs)
-    start_idx = max(0, peak_sample - half_win)
-    stop_idx = peak_sample + half_win
+        # Sample offsets relative to detection_time; the read is padded on both
+        # sides so the filter's edge effects fall outside both windows.
+        peak_start = round(peak_window_s[0] * fs)
+        peak_stop = round(peak_window_s[1] * fs)
+        noise_stop = peak_start - round(template_duration_s * fs)
+        noise_start = noise_stop - round(window_s * fs)
+        pad = round(_SNR_PAD_S * fs)
+        start_idx = t_sample + noise_start - pad
+        stop_idx = t_sample + peak_stop + pad
+        if start_idx < 0 or stop_idx > f["data"].shape[1]:
+            raise ValueError("SNR windows extend beyond the file.")
+        data = f["data"][channel : channel + 1, start_idx:stop_idx]
 
     ds = readers.process_datastream(
-        read_hdf5(pc_path, start=start_idx, stop=stop_idx),
+        DataStream(stats=stats, data=data),
         filt_type=filt_type,
         filt_freq=filt_freq,
     )
+    y_sq = ds.data[0] ** 2
+    offset = pad - noise_start  # index of detection_time within y_sq
 
-    env_sq = np.abs(hilbert(ds.data[channel])) ** 2
-
-    # Peak location within the loaded window.
-    peak_local = peak_sample - start_idx
-    n = len(env_sq)
-
-    # Signal window covers +/- template_duration_s around the peak (full MF
-    # output width is about 2 * template_duration_s).
-    sig_half = int(template_duration_s * fs)
-    sig_start = max(0, peak_local - sig_half)
-    sig_stop = min(n, peak_local + sig_half)
-
-    noise_mask = np.ones(n, dtype=bool)
-    noise_mask[sig_start:sig_stop] = False
-
-    # Noise power: median / correction converts median(env_sq) to mean(env_sq).
-    p_noise = np.median(env_sq[noise_mask]) / correction
-
-    # Signal power: mean envelope power in signal window minus noise floor.
-    # Correctly weights non-flat (e.g. triangular) envelopes; mean(env_sq)/3
-    # for a triangle vs env_sq at the peak, giving the true mean rather than
-    # inflated peak.
-    p_signal = float(max(0.0, np.mean(env_sq[sig_start:sig_stop]) - p_noise))
-
+    p_noise = float(np.mean(y_sq[offset + noise_start : offset + noise_stop]))
+    peak = float(np.max(y_sq[offset + peak_start : offset + peak_stop]))
+    p_signal = max(0.0, peak - p_noise)
     snr_p = p_signal / p_noise if p_noise > 0.0 else 0.0
 
     # beta_sq = (f_low_hz**2 + f_low_hz*f_high_hz + f_high_hz**2) / 3
@@ -972,10 +1116,12 @@ def estimate_detection_snr(
         "snr_p": snr_p,
         "sigma_t_s": sigma_t,
         "sigma_tdoa_s": sigma_tdoa,
-        "p_noise": float(p_noise),
+        "p_noise": p_noise,
         "p_signal": p_signal,
     }
 
+
+_SNR_PAD_S = 1.0  # filter edge padding (s) on each side of the SNR read
 
 _SENSOR_PAIRS = [("3dvha", "vla1"), ("3dvha", "vla2"), ("vla1", "vla2")]
 _SENSORS = ["3dvha", "vla1", "vla2"]
@@ -1004,7 +1150,6 @@ def _sigma_tdoa_for_row(
     filt_type: str | None,
     filt_freq: float | Sequence[float] | None,
     window_s: float,
-    noise_correction: float | str,
 ) -> tuple[int, dict[str, dict[str, float]], float]:
     """Compute sigma_tdoa for a single detection row.
 
@@ -1031,7 +1176,6 @@ def _sigma_tdoa_for_row(
                 filt_type=filt_type,
                 filt_freq=filt_freq,
                 window_s=window_s,
-                noise_correction=noise_correction,
             )
             if np.isfinite(result["sigma_t_s"]):
                 sensor_results[sensor] = result
@@ -1061,7 +1205,6 @@ def compute_sigma_tdoa_per_detection(
     filt_type: str | None = None,
     filt_freq: float | Sequence[float] | None = None,
     window_s: float = 5.0,
-    noise_correction: float | str = "rayleigh",
     max_workers: int = 10,
 ) -> pl.DataFrame:
     """Compute per-detection TDOA timing uncertainty from pulse-compressed data.
@@ -1092,8 +1235,7 @@ def compute_sigma_tdoa_per_detection(
         f_high_hz: Upper frequency of the linear FM chirp template (Hz).
         filt_type: Filter type forwarded to process_datastream.
         filt_freq: Filter frequencies forwarded to process_datastream.
-        window_s: Half-width of the data window around each detection (s).
-        noise_correction: Noise correction for estimate_detection_snr.
+        window_s: Duration of the noise window before each detection (s).
         max_workers: Number of parallel threads.
 
     Returns:
@@ -1127,7 +1269,6 @@ def compute_sigma_tdoa_per_detection(
                 filt_type,
                 filt_freq,
                 window_s,
-                noise_correction,
             ): i
             for i, row in enumerate(rows)
         }

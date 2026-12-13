@@ -11,7 +11,9 @@ from numpy.typing import NDArray
 from scipy.interpolate import interp1d
 from tritonoa.data.time import TIME_CONVERSION_FACTOR
 
-SECONDS_BETWEEN_STRIKES = 1.7
+# Median interval between detected full-energy strikes at AN36 (all three
+# sites; 10th-90th percentile 1.19-1.63 s), from the strike index.
+SECONDS_BETWEEN_STRIKES = 1.37
 
 sensor_map = {
     "3dvha": "Site A",

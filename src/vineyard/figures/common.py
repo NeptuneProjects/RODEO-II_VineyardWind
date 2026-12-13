@@ -39,6 +39,11 @@ class DenoiseConfig(BaseModel):
     nperseg: int = 16384
     hop: int = 8192
     flim: list[float] | None = None
+    # Blind CFAR detector shown in the matched-filter panels: offsets giving
+    # fa_rate_per_hour during pile driving, from the detectability summary
+    detector_summary_file: Path = Path("reports/evaluation/detectability_summary.csv")
+    detector_config_file: Path = Path("config/config.toml")
+    fa_rate_per_hour: float = 20.0
     output: Path = "reports/figures/denoising.png"
 
     @model_validator(mode="after")
@@ -185,11 +190,61 @@ class SNRComparisonConfig(BaseModel):
     output: Path = Path("reports/figures/snr_comparison.png")
 
 
-class PRCurveConfig(BaseModel):
-    """Configuration for the precision-recall curve figure."""
+class SNRTimelineConfig(BaseModel):
+    """Configuration for the strike level and call SNR timeline figure."""
 
-    pr_curve_data: Path = Path("reports/evaluation/pr_curve_data.csv")
-    output: Path = Path("reports/scirep/figure07.png")
+    calls_file: Path = Path("reports/evaluation/snr_denoising_calls.csv")
+    strikes_file: Path = Path("reports/evaluation/strike_levels.csv")
+    time_ranges: list[list[str]] | None = None
+    output: Path = Path("reports/figures/snr_timeline.png")
+
+    @model_validator(mode="after")
+    def convert_to_np_datetime(self) -> "SNRTimelineConfig":
+        """Convert time_ranges from lists of strings to lists of numpy datetime64 tuples."""
+        if self.time_ranges is not None:
+            self.time_ranges = [
+                (
+                    np.datetime64(start, TIME_PRECISION),
+                    np.datetime64(end, TIME_PRECISION),
+                )
+                for start, end in self.time_ranges
+            ]
+        return self
+
+
+class StrikeReductionConfig(BaseModel):
+    """Configuration for the per-strike denoising figure."""
+
+    strikes_file: Path = Path("reports/evaluation/strike_levels.csv")
+    time_ranges: list[list[str]] | None = None
+    output: Path = Path("reports/figures/strike_reduction.png")
+
+    @model_validator(mode="after")
+    def convert_to_np_datetime(self) -> "StrikeReductionConfig":
+        """Convert time_ranges from lists of strings to lists of numpy datetime64 tuples."""
+        if self.time_ranges is not None:
+            self.time_ranges = [
+                (
+                    np.datetime64(start, TIME_PRECISION),
+                    np.datetime64(end, TIME_PRECISION),
+                )
+                for start, end in self.time_ranges
+            ]
+        return self
+
+
+class DetectabilityConfig(BaseModel):
+    """Configuration for the blind-detector timeline and detection-curve figures."""
+
+    sweep_file: Path = Path("reports/evaluation/detectability_sweep.csv")
+    summary_file: Path = Path("reports/evaluation/detectability_summary.csv")
+    calls_file: Path = Path("reports/evaluation/detectability_calls.csv")
+    strikes_file: Path = Path("reports/evaluation/strike_levels.csv")
+    config_file: Path = Path("config/config.toml")
+    fa_rate_per_hour: float = 20.0
+    fa_rates_per_hour: list[float] = [20.0, 60.0, 120.0]
+    output_timeline: Path = Path("reports/figures/detection_timeline.png")
+    output_curves: Path = Path("reports/figures/detection_curves.png")
 
 
 class PlottingConfig(BaseModel):
@@ -211,7 +266,9 @@ class PlottingConfig(BaseModel):
     dop: DOPConfig | None = None
     tdoa_sensitivity: TDOASensitivityConfig | None = None
     snr_comparison: SNRComparisonConfig | None = None
-    pr_curve: PRCurveConfig | None = None
+    snr_timeline: SNRTimelineConfig | None = None
+    strike_reduction: StrikeReductionConfig | None = None
+    detectability: DetectabilityConfig | None = None
     savefig_kwargs: dict[str, Any] = {}
     calibration_dir: Path | None = None
 

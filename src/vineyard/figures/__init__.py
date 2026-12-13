@@ -13,10 +13,12 @@ import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
 from vineyard.figures.common import (
+    DetectabilityConfig,
     DOPConfig,
     PlottingConfig,
-    PRCurveConfig,
     SNRComparisonConfig,
+    SNRTimelineConfig,
+    StrikeReductionConfig,
     TDOASensitivityConfig,
     WhaleTrackingConfig,
     add_panel_label,
@@ -24,31 +26,38 @@ from vineyard.figures.common import (
 )
 from vineyard.figures.corr import plot_correlations
 from vineyard.figures.denoise import plot_denoising
+from vineyard.figures.detectability import plot_detection_curves, plot_detection_timeline
 from vineyard.figures.dop import plot_dop
 from vineyard.figures.experiment import plot_experiment_setup
-from vineyard.figures.pr_curve import plot_pr_curve
 from vineyard.figures.signals import plot_signals
 from vineyard.figures.snr import plot_snr_comparison
+from vineyard.figures.snr_timeline import plot_snr_timeline
+from vineyard.figures.strike_reduction import plot_strike_reduction
 from vineyard.figures.tdoa_results import plot_whale_data
 from vineyard.figures.tdoa_sensitivity import plot_tdoa_sensitivity
 from vineyard.figures.templates import plot_strike_template
 
 __all__ = [
     "DOPConfig",
-    "PRCurveConfig",
+    "DetectabilityConfig",
     "PlottingConfig",
     "SNRComparisonConfig",
+    "SNRTimelineConfig",
+    "StrikeReductionConfig",
     "TDOASensitivityConfig",
     "WhaleTrackingConfig",
     "add_panel_label",
     "make_figures",
     "plot_correlations",
     "plot_denoising",
+    "plot_detection_curves",
+    "plot_detection_timeline",
     "plot_dop",
     "plot_experiment_setup",
-    "plot_pr_curve",
     "plot_signals",
     "plot_snr_comparison",
+    "plot_snr_timeline",
+    "plot_strike_reduction",
     "plot_strike_template",
     "plot_tdoa_sensitivity",
     "plot_whale_data",
@@ -189,6 +198,9 @@ def make_figures(config: PlottingConfig, show: bool = False) -> None:
             window=dn.window,
             nperseg=dn.nperseg,
             hop=dn.hop,
+            detector_summary_file=dn.detector_summary_file,
+            detector_config_file=dn.detector_config_file,
+            fa_rate_per_hour=dn.fa_rate_per_hour,
             flim=dn.flim,
         )
 
@@ -230,14 +242,54 @@ def make_figures(config: PlottingConfig, show: bool = False) -> None:
             noise_reduction_dir=sc.noise_reduction_dir,
         )
 
-    if config.pr_curve is not None:
+    if config.snr_timeline is not None:
+        st = config.snr_timeline
         _render(
-            "PR curve",
-            plot_pr_curve,
-            config.pr_curve.output,
+            "SNR timeline",
+            plot_snr_timeline,
+            st.output,
             show,
             config.savefig_kwargs,
-            pr_curve_data=config.pr_curve.pr_curve_data,
+            calls_file=st.calls_file,
+            strikes_file=st.strikes_file,
+            time_ranges=st.time_ranges,
+        )
+
+    if config.strike_reduction is not None:
+        sr = config.strike_reduction
+        _render(
+            "Strike reduction",
+            plot_strike_reduction,
+            sr.output,
+            show,
+            config.savefig_kwargs,
+            strikes_file=sr.strikes_file,
+            time_ranges=sr.time_ranges,
+        )
+
+    if config.detectability is not None:
+        dt = config.detectability
+        _render(
+            "Detection timeline",
+            plot_detection_timeline,
+            dt.output_timeline,
+            show,
+            config.savefig_kwargs,
+            summary_file=dt.summary_file,
+            calls_file=dt.calls_file,
+            strikes_file=dt.strikes_file,
+            config_file=dt.config_file,
+            fa_rate_per_hour=dt.fa_rate_per_hour,
+        )
+        _render(
+            "Detection curves",
+            plot_detection_curves,
+            dt.output_curves,
+            show,
+            config.savefig_kwargs,
+            sweep_file=dt.sweep_file,
+            fa_rates_per_hour=dt.fa_rates_per_hour,
+            operating_fa_per_hour=dt.fa_rate_per_hour,
         )
 
     if config.whale_tracking is not None:

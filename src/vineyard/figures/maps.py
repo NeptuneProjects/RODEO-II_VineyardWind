@@ -297,7 +297,7 @@ def _plot_bathy(
     shallowest_contour_depth: float = 0.0,
     levelsc: np.ndarray | None = None,
 ) -> tuple[plt.contourf, Axes]:
-    if not levelsc:
+    if levelsc is None:
         levelsc = np.arange(-100, 1, 5)
 
     data[data > 0] = 0.1
@@ -410,7 +410,7 @@ def plot_study_area(
     projected_ticks: bool = False,
     tick_spacing_km: float | None = None,
 ) -> tuple[Axes, Basemap]:
-    if not levelsc:
+    if levelsc is None:
         levelsc = np.arange(-100, 1, 5)
     if not meridian_labels:
         meridian_labels = [0, 0, 1, 0]
