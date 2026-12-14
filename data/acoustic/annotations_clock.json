@@ -1,0 +1,17 @@
+{
+  "annotations_file": "data/acoustic/annotations.csv",
+  "sensors": {
+    "3dvha": {
+      "correction_s": 0.700427
+    }
+  },
+  "history": [
+    {
+      "date_utc": "2026-12-13T22:53:10.231361Z",
+      "sensor": "3dvha",
+      "shift_s": 0.700427,
+      "rows": 366,
+      "backup": "data/acoustic/backups/annotations_20261213T225310231911Z.csv"
+    }
+  ]
+}
