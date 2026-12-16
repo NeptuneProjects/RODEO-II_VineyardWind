@@ -256,6 +256,13 @@ output_calls = "reports/evaluation/detectability_calls.csv"
 operating_fa_per_hour = 20.0                              # operating point (false alarms ~5% of the ~375 calls/h); the pipeline uses the same offsets
 output_table = "reports/evaluation/detection_table.csv"   # Table 2
 
+# Localized calls whose DOA depends on denoising (Fig. 9): a call is recovered
+# without denoising only if the original channel detects it at every site at
+# the operating false-alarm rate. Localizations, detectability calls, lags,
+# tolerance and operating point are synced from [tdoa] and [detectability].
+[doa_recovery]
+output_file = "reports/evaluation/doa_recovery.csv"
+
 [tdoa]
 raw_localization_file = "data/acoustic/tdoa/localization_raw.csv"
 localization_file = "data/acoustic/tdoa/localization.csv"

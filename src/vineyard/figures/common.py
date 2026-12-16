@@ -86,6 +86,9 @@ class WhaleTrackingConfig(BaseModel):
     """Configuration for whale tracking figure creation."""
 
     whale_data: Path | None = None
+    recovery_data: Path | None = None  # DOA recovery (synced from [doa_recovery])
+    strikes_file: Path | None = None  # per-strike levels (synced from [strike_reduction])
+    strike_site: str = "3dvha"  # site of the strike-level panel
     time_ranges: list[list[str]] | None = None
     output: Path = "reports/figures/whale_tracking.png"
     brg_ylim: tuple[float, float] | None = None  # bearing panel y-axis limits (degrees)

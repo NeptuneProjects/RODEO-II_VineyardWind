@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from vineyard.clocks import ClockConfig, run_clock_check
 from vineyard.detectability import DetectabilityConfig, run_detectability
+from vineyard.doa_recovery import DOARecoveryConfig, run_doa_recovery
 from vineyard.etl import ETLConfig, run_etl, run_inventory
 from vineyard.evaluate import EvaluationConfig, run_evaluation
 from vineyard.figures import PlottingConfig, make_figures
@@ -48,6 +49,9 @@ class Config(BaseModel):
     clock_config: ClockConfig = Field(default_factory=ClockConfig, alias="clock")
     strike_reduction_config: StrikeReductionConfig | None = Field(
         default=None, alias="strike_reduction"
+    )
+    doa_recovery_config: DOARecoveryConfig | None = Field(
+        default=None, alias="doa_recovery"
     )
 
     @model_validator(mode="after")
@@ -222,6 +226,9 @@ class Config(BaseModel):
             # The strike-reduction figure reads this command's output
             if self.plotting_config.strike_reduction is not None:
                 self.plotting_config.strike_reduction.strikes_file = sr.output_strikes
+            # The whale-tracking figure shows the strike levels at one site
+            if self.plotting_config.whale_tracking is not None:
+                self.plotting_config.whale_tracking.strikes_file = sr.output_strikes
 
         if self.detectability_config is not None:
             dc = self.detectability_config
@@ -250,6 +257,28 @@ class Config(BaseModel):
                     if getattr(wd, key) is None:
                         setattr(wd, key, getattr(dc, key))
 
+        if self.doa_recovery_config is not None:
+            dr = self.doa_recovery_config
+            if dr.localization_file is None:
+                dr.localization_file = self.tdoa_config.localization_file
+            if dr.sensors is None:
+                dr.sensors = [
+                    s["name"] for s in self.process_config.denoise_config.sensors
+                ]
+            if self.detectability_config is not None:
+                dc = self.detectability_config
+                if dr.calls_file is None:
+                    dr.calls_file = dc.output_calls
+                if dr.envelope_dir is None:
+                    dr.envelope_dir = dc.envelope_dir
+                if dr.fa_rate_per_hour is None:
+                    dr.fa_rate_per_hour = dc.operating_fa_per_hour
+                if dr.match_tolerance_s is None:
+                    dr.match_tolerance_s = dc.match_tolerance_s
+            # The whale-tracking figure reads this command's output
+            if self.plotting_config.whale_tracking is not None:
+                self.plotting_config.whale_tracking.recovery_data = dr.output_file
+
         return self
 
 
@@ -267,6 +296,7 @@ def run_workflow(
         "detectability",
         "clock",
         "reduction",
+        "recovery",
     ],
     config_path: Path,
     show: bool = False,
@@ -289,7 +319,8 @@ def run_workflow(
             inventories, applies the clock table and brings the annotations
             to the same time base; 'clock' measures the recorders' clock
             offsets from the pile-driving strikes; 'reduction' measures the
-            reduction of each pile-driving strike by denoising.
+            reduction of each pile-driving strike by denoising; 'recovery'
+            marks the localized calls whose DOA depends on denoising.
         config_path: Path to the TOML configuration file.
         show: Display generated figures.
         inject: With 'selfnull', also run the injection test.
@@ -316,6 +347,9 @@ def run_workflow(
             config.strike_reduction_config,
             config.process_config.start_time,
             config.process_config.time_ranges,
+        ),
+        "recovery": lambda config: run_doa_recovery(
+            config.doa_recovery_config, config.process_config.time_ranges
         ),
         "process": lambda config: process_data(config.process_config),
         "localize": lambda config: localize_farfield(config.tdoa_config),
@@ -348,6 +382,8 @@ def run_workflow(
         raise ValueError("'detectability' requires [detectability] in config.toml")
     if command == "reduction" and config.strike_reduction_config is None:
         raise ValueError("'reduction' requires [strike_reduction] in config.toml")
+    if command == "recovery" and config.doa_recovery_config is None:
+        raise ValueError("'recovery' requires [doa_recovery] in config.toml")
     if inject and command != "selfnull":
         raise ValueError("--inject is only valid with the 'selfnull' command")
     if update and command != "clock":
@@ -381,6 +417,7 @@ def main() -> None:
             "detectability",
             "clock",
             "reduction",
+            "recovery",
         ],
         help=(
             "The workflow command to execute. 'run' executes both ETL and "
@@ -393,10 +430,11 @@ def main() -> None:
             "self-nulling, "
             "'detectability' compares detection before and after denoising, "
             "'inventory' rebuilds the inventories and applies the clock table "
-            "to them and to the annotations, and 'clock' measures the "
-            "recorders' clock offsets from the pile-driving strikes, and "
+            "to them and to the annotations, 'clock' measures the "
+            "recorders' clock offsets from the pile-driving strikes, "
             "'reduction' measures the reduction of each pile-driving strike "
-            "by denoising."
+            "by denoising, and 'recovery' marks the localized calls whose DOA "
+            "depends on denoising."
         ),
     )
     parser.add_argument(
