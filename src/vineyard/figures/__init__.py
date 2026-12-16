@@ -26,7 +26,7 @@ from vineyard.figures.common import (
 )
 from vineyard.figures.corr import plot_correlations
 from vineyard.figures.denoise import plot_denoising
-from vineyard.figures.detectability import plot_detection_curves, plot_detection_timeline
+from vineyard.figures.detectability import plot_detection
 from vineyard.figures.dop import plot_dop
 from vineyard.figures.experiment import plot_experiment_setup
 from vineyard.figures.signals import plot_signals
@@ -50,8 +50,7 @@ __all__ = [
     "make_figures",
     "plot_correlations",
     "plot_denoising",
-    "plot_detection_curves",
-    "plot_detection_timeline",
+    "plot_detection",
     "plot_dop",
     "plot_experiment_setup",
     "plot_signals",
@@ -270,26 +269,17 @@ def make_figures(config: PlottingConfig, show: bool = False) -> None:
     if config.detectability is not None:
         dt = config.detectability
         _render(
-            "Detection timeline",
-            plot_detection_timeline,
-            dt.output_timeline,
+            "Detection",
+            plot_detection,
+            dt.output,
             show,
             config.savefig_kwargs,
             summary_file=dt.summary_file,
             calls_file=dt.calls_file,
-            strikes_file=dt.strikes_file,
+            sweep_file=dt.sweep_file,
             config_file=dt.config_file,
             fa_rate_per_hour=dt.fa_rate_per_hour,
-        )
-        _render(
-            "Detection curves",
-            plot_detection_curves,
-            dt.output_curves,
-            show,
-            config.savefig_kwargs,
-            sweep_file=dt.sweep_file,
             fa_rates_per_hour=dt.fa_rates_per_hour,
-            operating_fa_per_hour=dt.fa_rate_per_hour,
         )
 
     if config.whale_tracking is not None:

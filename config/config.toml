@@ -337,8 +337,7 @@ output = "reports/scirep/figure07.png"
 [plotting.snr_comparison]
 snr_file = "reports/evaluation/snr_comparison.csv"
 noise_reduction_dir = "data/acoustic/denoised"
-# output = "reports/figures/snr_comparison.png"
-output = "reports/scirep/figure08.png"
+output = "reports/figures/snr_comparison.png"                # retired from the paper; Fig. 8 is [plotting.strike_reduction]
 
 [plotting.snr_timeline]
 calls_file = "reports/evaluation/snr_denoising_calls.csv"
@@ -347,17 +346,15 @@ output = "reports/figures/snr_timeline.png"
 
 [plotting.strike_reduction]
 strikes_file = "reports/evaluation/strike_levels.csv"
-output = "reports/figures/strike_reduction.png"
+output = "reports/scirep/figure08.png"
 
 [plotting.detectability]
 sweep_file = "reports/evaluation/detectability_sweep.csv"
 summary_file = "reports/evaluation/detectability_summary.csv"
 calls_file = "reports/evaluation/detectability_calls.csv"
-strikes_file = "reports/evaluation/strike_levels.csv"
 fa_rate_per_hour = 20.0                                   # operating point (5% rule); one of [detectability].fa_rates_per_hour
 fa_rates_per_hour = [20.0, 60.0, 120.0]
-output_timeline = "reports/figures/detection_timeline.png"
-output_curves = "reports/figures/detection_curves.png"
+output = "reports/scirep/figure05.png"
 
 [plotting.whale_tracking]
 whale_data = "data/acoustic/tdoa/localization.csv"

@@ -77,7 +77,8 @@ def plot_strike_reduction(
         ax.text(
             0.04,
             0.78,
-            f"median\n{reduction.median():.1f} dB",
+            f"median {reduction.median():.1f} dB\n"
+            f"5–95%: {reduction.quantile(0.05):.1f}–{reduction.quantile(0.95):.1f} dB",
             transform=ax.transAxes,
             ha="left",
             va="top",

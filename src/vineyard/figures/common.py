@@ -234,17 +234,15 @@ class StrikeReductionConfig(BaseModel):
 
 
 class DetectabilityConfig(BaseModel):
-    """Configuration for the blind-detector timeline and detection-curve figures."""
+    """Configuration for the blind-detection figure (detector timeline and detection curves)."""
 
     sweep_file: Path = Path("reports/evaluation/detectability_sweep.csv")
     summary_file: Path = Path("reports/evaluation/detectability_summary.csv")
     calls_file: Path = Path("reports/evaluation/detectability_calls.csv")
-    strikes_file: Path = Path("reports/evaluation/strike_levels.csv")
     config_file: Path = Path("config/config.toml")
     fa_rate_per_hour: float = 20.0
     fa_rates_per_hour: list[float] = [20.0, 60.0, 120.0]
-    output_timeline: Path = Path("reports/figures/detection_timeline.png")
-    output_curves: Path = Path("reports/figures/detection_curves.png")
+    output: Path = Path("reports/figures/detection.png")
 
 
 class PlottingConfig(BaseModel):
