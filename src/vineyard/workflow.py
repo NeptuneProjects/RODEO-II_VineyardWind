@@ -20,6 +20,7 @@ from vineyard.self_nulling import (
     run_injection_test,
     run_self_nulling,
 )
+from vineyard.strike_reduction import StrikeReductionConfig, run_strike_reduction
 from vineyard.tdoa import LocalizationConfig
 
 
@@ -45,6 +46,9 @@ class Config(BaseModel):
         default=None, alias="detectability"
     )
     clock_config: ClockConfig = Field(default_factory=ClockConfig, alias="clock")
+    strike_reduction_config: StrikeReductionConfig | None = Field(
+        default=None, alias="strike_reduction"
+    )
 
     @model_validator(mode="after")
     def sync_attributes(self) -> "Config":
@@ -202,6 +206,23 @@ class Config(BaseModel):
             if sn.annotations_file is None and self.evaluation_config is not None:
                 sn.annotations_file = self.evaluation_config.annotations_file
 
+        if self.strike_reduction_config is not None:
+            sr = self.strike_reduction_config
+            dn = self.process_config.denoise_config
+            if sr.data_dir is None:
+                sr.data_dir = dn.denoised_data
+            if sr.sensors is None:
+                sr.sensors = [s["name"] for s in dn.sensors]
+            if sr.strike_index is None:
+                sr.strike_index = self.process_config.strike_config.strike_index
+            if sr.strike_data is None:
+                sr.strike_data = self.process_config.strike_config.strike_data
+            if sr.annotations_file is None and self.evaluation_config is not None:
+                sr.annotations_file = self.evaluation_config.annotations_file
+            # The strike-reduction figure reads this command's output
+            if self.plotting_config.strike_reduction is not None:
+                self.plotting_config.strike_reduction.strikes_file = sr.output_strikes
+
         if self.detectability_config is not None:
             dc = self.detectability_config
             dn = self.process_config.denoise_config
@@ -245,6 +266,7 @@ def run_workflow(
         "selfnull",
         "detectability",
         "clock",
+        "reduction",
     ],
     config_path: Path,
     show: bool = False,
@@ -266,7 +288,8 @@ def run_workflow(
             fixed false-alarm probability. 'inventory' rebuilds the raw-data
             inventories, applies the clock table and brings the annotations
             to the same time base; 'clock' measures the recorders' clock
-            offsets from the pile-driving strikes.
+            offsets from the pile-driving strikes; 'reduction' measures the
+            reduction of each pile-driving strike by denoising.
         config_path: Path to the TOML configuration file.
         show: Display generated figures.
         inject: With 'selfnull', also run the injection test.
@@ -289,6 +312,11 @@ def run_workflow(
             config.etl_config, build=not apply_only
         ),
         "clock": lambda config: run_clock_check(config.clock_config, update=update),
+        "reduction": lambda config: run_strike_reduction(
+            config.strike_reduction_config,
+            config.process_config.start_time,
+            config.process_config.time_ranges,
+        ),
         "process": lambda config: process_data(config.process_config),
         "localize": lambda config: localize_farfield(config.tdoa_config),
         "plot": lambda config: make_figures(config.plotting_config, show=show),
@@ -318,6 +346,8 @@ def run_workflow(
         raise ValueError("'selfnull' requires [self_nulling] in config.toml")
     if command == "detectability" and config.detectability_config is None:
         raise ValueError("'detectability' requires [detectability] in config.toml")
+    if command == "reduction" and config.strike_reduction_config is None:
+        raise ValueError("'reduction' requires [strike_reduction] in config.toml")
     if inject and command != "selfnull":
         raise ValueError("--inject is only valid with the 'selfnull' command")
     if update and command != "clock":
@@ -350,6 +380,7 @@ def main() -> None:
             "selfnull",
             "detectability",
             "clock",
+            "reduction",
         ],
         help=(
             "The workflow command to execute. 'run' executes both ETL and "
@@ -363,7 +394,9 @@ def main() -> None:
             "'detectability' compares detection before and after denoising, "
             "'inventory' rebuilds the inventories and applies the clock table "
             "to them and to the annotations, and 'clock' measures the "
-            "recorders' clock offsets from the pile-driving strikes."
+            "recorders' clock offsets from the pile-driving strikes, and "
+            "'reduction' measures the reduction of each pile-driving strike "
+            "by denoising."
         ),
     )
     parser.add_argument(

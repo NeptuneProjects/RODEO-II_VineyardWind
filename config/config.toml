@@ -221,6 +221,17 @@ max_workers = 8                                           # about 2.5 GB each
 output_calls = "reports/evaluation/self_nulling_injection_calls.csv"
 output_summary = "reports/evaluation/self_nulling_injection_summary.csv"
 
+# Reduction of each pile-driving strike by denoising (Q2; src/vineyard/strike_reduction.py).
+# Sensors, data directory, strike files and annotations are synced from
+# [process] and [evaluation]; the background period runs from
+# [process].start_time to the first piling interval.
+[strike_reduction]
+bands_hz = { "" = [15.0, 50.0], "_call" = [15.0, 30.0] }  # column suffix -> band (zero-phase)
+strike_window_s = [-0.6, 0.6]                             # exposure window re strike detection
+soft_start_file = "data/acoustic/strikes/soft_start_vla1.csv"  # soft-start strikes at VLA1, excluded from the background
+output_strikes = "reports/evaluation/strike_levels.csv"
+output_summary = "reports/evaluation/strike_reduction_summary.csv"
+
 # Blind detection of calls before and after denoising (Q1). The detector knows
 # only the expected inter-call and strike intervals; annotations are used for
 # scoring. Data directory, sensors and annotations are synced from
