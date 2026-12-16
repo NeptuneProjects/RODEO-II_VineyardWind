@@ -14,6 +14,17 @@ from tritonoa.data.time import TIME_PRECISION
 logger = logging.getLogger(__name__)
 
 
+# Colors shared by every figure: the original data, the noise model (strike
+# template) and the denoised data. Teal, brick and deep navy differ in
+# lightness as well as hue, so they stay distinct in greyscale and for
+# color-blind readers; navy, the darkest, marks the result.
+ORIGINAL_COLOR = "#2A9D8F"
+NOISE_MODEL_COLOR = "#B5523B"
+DENOISED_COLOR = "#1D3557"
+# Detector thresholds and detections (not a data stream)
+THRESHOLD_COLOR = "0.25"
+
+
 class CorrelationConfig(BaseModel):
     """Configuration for correlation figure creation."""
 
@@ -142,6 +153,7 @@ class TemplateConstructionConfig(BaseModel):
     sensor_name: str = "vla1"
     strike_indices: list[int] = [500, 1500, 2500]
     output_dir: Path = Path("reports/figures/template_construction/")
+    output_file: Path | None = None  # overrides output_dir/{sensor}_template_construction.png
 
     # These will be synced from ProcessConfig
     strike_index_path: Path | None = None
@@ -161,6 +173,8 @@ class TemplateConstructionConfig(BaseModel):
 
     @property
     def output(self) -> Path:
+        if self.output_file is not None:
+            return self.output_file
         return self.output_dir / f"{self.sensor_name}_template_construction.png"
 
 

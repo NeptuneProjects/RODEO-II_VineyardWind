@@ -13,7 +13,13 @@ from numpy.typing import NDArray
 from tritonoa.data.time import TIME_CONVERSION_FACTOR, TIME_PRECISION
 
 from vineyard import readers
-from vineyard.figures.common import add_panel_label, format_tick_scientific
+from vineyard.figures.common import (
+    DENOISED_COLOR,
+    NOISE_MODEL_COLOR,
+    ORIGINAL_COLOR,
+    add_panel_label,
+    format_tick_scientific,
+)
 from vineyard.process_utils import (
     enforce_same_size,
     extract_trace,
@@ -268,7 +274,7 @@ def plot_template(
     else:
         offset_spacing = offset_spacing_factor * trace_max
 
-    # Plot traces stacked from top, with reference trace in blue
+    # Plot traces stacked from top, with the reference trace in color
     offset_idx = 0
     ytick_positions = []
     ytick_labels = []
@@ -278,7 +284,7 @@ def plot_template(
             ax.plot(
                 time,
                 traces[i] - offset_idx * offset_spacing,
-                "tab:blue",
+                color=ORIGINAL_COLOR,
                 label="Reference",
                 linewidth=1.2,
             )
@@ -303,7 +309,7 @@ def plot_template(
     ax.plot(
         time,
         template - offset_idx * offset_spacing,
-        "tab:red",
+        color=NOISE_MODEL_COLOR,
         label="Template",
         linewidth=1,
     )
@@ -326,7 +332,7 @@ def plot_template(
         ax.plot(
             time,
             traces[reference_ind],
-            "tab:blue",
+            color=ORIGINAL_COLOR,
             label="$p_i$",
             linewidth=1.0,
             zorder=2,
@@ -356,8 +362,8 @@ def plot_template(
         )
 
     ax = axes[2]
-    ax.plot(time, traces[reference_ind], "tab:blue", label="$p_i$", zorder=1)
-    ax.plot(time, template, "tab:red", label="$x_i$", zorder=2)
+    ax.plot(time, traces[reference_ind], color=ORIGINAL_COLOR, label="$p_i$", zorder=1)
+    ax.plot(time, template, color=NOISE_MODEL_COLOR, label="$x_i$", zorder=2)
     ax.set_xticks([])
     ax.set_xticklabels([])
     ax.set_xlim(xlim)
@@ -375,8 +381,8 @@ def plot_template(
         )
 
     ax = axes[3]
-    diff = template - traces[reference_ind]
-    ax.plot(time, diff, "tab:green", label="$p_i - x_i$")
+    diff = traces[reference_ind] - template
+    ax.plot(time, diff, color=DENOISED_COLOR, label="$p_i - x_i$")
     ax.set_xlim(xlim)
     if ylim is not None:
         ax.set_ylim(ylim)

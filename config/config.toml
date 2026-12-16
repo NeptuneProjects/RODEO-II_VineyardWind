@@ -325,6 +325,7 @@ output = "reports/scirep/figure03.png"
 sensor_name = "vla1"
 strike_indices = [30, 1900, 2908]
 output_dir = "reports/figures/strike_templates/"
+output_file = "reports/scirep/figure04.png"
 
 [plotting.tdoa_sensitivity]
 query_bearing_deg = 330.0

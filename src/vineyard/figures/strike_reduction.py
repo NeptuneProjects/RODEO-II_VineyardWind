@@ -10,13 +10,13 @@ import numpy as np
 import polars as pl
 from matplotlib.figure import Figure
 
-from vineyard.figures.common import add_panel_label
+from vineyard.figures.common import DENOISED_COLOR, ORIGINAL_COLOR, add_panel_label
 
 _SENSORS = {"3dvha": "Site A", "vla1": "Site B", "vla2": "Site C"}
 _STAGES = [
     # column, legend label, color
-    ("LEp_ss_orig", "Original", "#e8692e"),
-    ("LEp_ss_den", "Denoised", "#2a78d6"),
+    ("LEp_ss_orig", "Original", ORIGINAL_COLOR),
+    ("LEp_ss_den", "Denoised", DENOISED_COLOR),
 ]
 _HIST_BINS = np.arange(-2.0, 22.0, 0.5)
 

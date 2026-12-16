@@ -13,6 +13,7 @@ from tritonoa.data.reader import read_hdf5, read_hdf5_group
 from tritonoa.data.stream import DataStream
 
 from vineyard.figures import add_panel_label
+from vineyard.figures.common import DENOISED_COLOR, ORIGINAL_COLOR, THRESHOLD_COLOR
 
 
 def load_plotting_data(
@@ -300,21 +301,21 @@ def plot_denoising_time(
             "ylabel": "Amplitude (μPa)",
             "ylim": (-5e7, 5e7),
             "title": "Original signal",
-            "color": "tab:blue",
+            "color": ORIGINAL_COLOR,
         },
         {
             "data": signal_ds.data[1],
             "ylabel": "Amplitude (μPa)",
             "ylim": (-5e7, 5e7),
             "title": "Denoised signal",
-            "color": "tab:green",
+            "color": DENOISED_COLOR,
         },
         {
             "data": np.abs(hilbert(signal_ds.data[3] / template_energy)),
             "ylabel": "Normalized correlation",
             "ylim": (0, 2.1),
             "title": "Matched filter output with original signal",
-            "color": "tab:blue",
+            "color": ORIGINAL_COLOR,
             "channel": "original",
         },
         {
@@ -322,7 +323,7 @@ def plot_denoising_time(
             "ylabel": "Normalized correlation",
             "ylim": (0, 2.1),
             "title": "Matched filter output with denoised signal",
-            "color": "tab:green",
+            "color": DENOISED_COLOR,
             "channel": "denoised",
         },
     ]
@@ -374,7 +375,7 @@ def plot_denoising_time(
             ax.plot(
                 d["time"],
                 d["threshold"],
-                color="tab:red",
+                color=THRESHOLD_COLOR,
                 linestyle="--",
                 label=f"Detection threshold ({d['fa_rate_per_hour']:g} false alarms/h)",
             )
@@ -382,13 +383,18 @@ def plot_denoising_time(
                 d["det_time"],
                 d["det_value"],
                 "x",
-                color="tab:red",
+                color=THRESHOLD_COLOR,
                 label="Detections",
             )
             top = 1.08 * max(d["threshold"].max(), d["envelope"].max())
             ax.set_ylim(0, max(top, plot_data["ylim"][1]))
             if i == last_row:
-                ax.legend(loc="upper left", framealpha=1.0, borderpad=0.2)
+                ax.legend(
+                    loc="upper left",
+                    bbox_to_anchor=(0.06, 1.0),
+                    framealpha=1.0,
+                    borderpad=0.2,
+                )
 
         add_panel_label(ax, label=chr(97 + i))
 

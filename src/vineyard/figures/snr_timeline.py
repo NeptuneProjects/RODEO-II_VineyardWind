@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 from matplotlib.figure import Figure
 
-from vineyard.figures.common import add_panel_label
+from vineyard.figures.common import DENOISED_COLOR, ORIGINAL_COLOR, add_panel_label
 
 _SENSORS = {"3dvha": "Site A", "vla1": "Site B", "vla2": "Site C"}
 _STRIKE_GROUPS = [
@@ -21,8 +21,8 @@ _STRIKE_GROUPS = [
 _CALL_GROUPS = [
     # condition, stage, legend label, color
     ("quiet", "original", "Calls, no piling", "0.6"),
-    ("piling", "original", "Calls during piling, original", "#e8692e"),
-    ("piling", "denoised", "Calls during piling, denoised", "#2a78d6"),
+    ("piling", "original", "Calls during piling, original", ORIGINAL_COLOR),
+    ("piling", "denoised", "Calls during piling, denoised", DENOISED_COLOR),
 ]
 _SNR_COLUMNS = [
     # column, title, reference label

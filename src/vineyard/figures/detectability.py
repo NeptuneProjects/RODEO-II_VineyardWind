@@ -11,11 +11,13 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.offsetbox import AnchoredText
 
+from vineyard.figures.common import DENOISED_COLOR, ORIGINAL_COLOR
+
 _SENSORS = {"3dvha": "Site A", "vla1": "Site B", "vla2": "Site C"}
 _CHANNELS = [
     # channel, legend label, color
-    ("original", "Original", "#e8692e"),
-    ("denoised", "Denoised", "#2a78d6"),
+    ("original", "Original", ORIGINAL_COLOR),
+    ("denoised", "Denoised", DENOISED_COLOR),
 ]
 _GAP_COLOR = "0.92"
 _US = np.timedelta64(1, "us")
@@ -83,7 +85,7 @@ def _plot_detector(ax, sensor: str, calls: pl.DataFrame, summary: pl.DataFrame, 
         ][0]
         thr = 20 * np.log10(levels[ch] / ref) + delta
         step = round(1.0 / bin_s)  # plot once per second
-        ax.plot(tb[span][::step], thr[span][::step], color=color, lw=1.2, zorder=3)
+        ax.plot(tb[span][::step], thr[span][::step], color=color, lw=0.9, zorder=3)
         peak = np.array([z[ch][i - half : i + half + 1].max() for i in centre])
         peak_db = 20 * np.log10(peak / ref)
         hit = c[f"hit_{ch}"].to_numpy()
@@ -100,36 +102,36 @@ def _plot_detector(ax, sensor: str, calls: pl.DataFrame, summary: pl.DataFrame, 
         counts[label] = (hit[early].sum(), early.sum(), hit[late].sum(), late.sum())
 
     kw = {
-        "va": "top",
+        "va": "bottom",
         "fontsize": 6,
         "color": "0.15",
         "bbox": {"facecolor": "white", "edgecolor": "0.7", "lw": 0.5, "pad": 2.0},
         "zorder": 5,
         "multialignment": "center",
     }
-    early_text = "Detected\n" + "\n".join(f"{k}: {v[0]} of {v[1]}" for k, v in counts.items())
-    late_text = "Detected\n" + "\n".join(f"{k}: {v[2]} of {v[3]}" for k, v in counts.items())
+    early_text = "\n".join(f"{k}: {v[0]} of {v[1]} detected" for k, v in counts.items())
+    late_text = "\n".join(f"{k}: {v[2]} of {v[3]} detected" for k, v in counts.items())
     ax.text(
         t_call.min() + (gap0 - t_call.min()) / 2,
-        0.97,
+        0.04,
         early_text,
         transform=ax.get_xaxis_transform(),
         ha="center",
         **kw,
     )
-    ax.text(0.98, 0.97, late_text, transform=ax.transAxes, ha="right", **kw)
+    ax.text(0.98, 0.04, late_text, transform=ax.transAxes, ha="right", **kw)
     ax.text(
         gap0 + (gap1 - gap0) / 2,
         0.06,
-        "no calls",
+        "No vocalizations",
         ha="center",
         va="bottom",
         color="0.45",
         fontsize=6,
         transform=ax.get_xaxis_transform(),
     )
-    ax.xaxis.set_major_locator(mdates.MinuteLocator(byminute=[0, 30]))
-    ax.xaxis.set_minor_locator(mdates.MinuteLocator(byminute=[15, 45]))
+    ax.xaxis.set_major_locator(mdates.MinuteLocator(byminute=[0, 15, 30, 45]))
+    ax.xaxis.set_minor_locator(mdates.MinuteLocator(byminute=range(0, 60, 5)))
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
     ax.set_xlabel("Time (UTC)")
 
@@ -172,9 +174,10 @@ def plot_detection(
 ) -> Figure:
     """Blind detection of the annotated calls before and after denoising.
 
-    One column per site. Top row: the detector through the pile driving at
-    the operating false-alarm rate (see _plot_detector). Bottom row: fraction
-    of calls detected against false alarms per hour (see _plot_curve).
+    Top: one full-width row per site, sharing the time axis, showing the
+    detector through the pile driving at the operating false-alarm rate (see
+    _plot_detector). Bottom: one panel per site with the fraction of calls
+    detected against false alarms per hour (see _plot_curve).
     """
     cfg = _detector_config(config_file)
     summary = pl.read_csv(summary_file).filter(pl.col("target_fa_per_hour") == fa_rate_per_hour)
@@ -183,34 +186,47 @@ def plot_detection(
     )
     sweep = pl.read_csv(sweep_file)
 
-    fig = plt.figure(figsize=(7.0, 4.8))
-    gs = fig.add_gridspec(
-        2, 3, height_ratios=[1.35, 1], wspace=0.08, hspace=0.42, top=0.88, bottom=0.09
-    )
-    top = [fig.add_subplot(gs[0, 0])]
-    top += [fig.add_subplot(gs[0, j], sharex=top[0], sharey=top[0]) for j in (1, 2)]
-    bottom = [fig.add_subplot(gs[1, 0])]
-    bottom += [fig.add_subplot(gs[1, j], sharex=bottom[0], sharey=bottom[0]) for j in (1, 2)]
+    fig = plt.figure(figsize=(7.0, 7.6))
+    outer = fig.add_gridspec(2, 1, height_ratios=[3, 1.15], hspace=0.24, top=0.93, bottom=0.07)
+    gs_t = outer[0].subgridspec(3, 1, hspace=0.12)
+    gs_b = outer[1].subgridspec(1, 3, wspace=0.08)
+    top = [fig.add_subplot(gs_t[0])]
+    top += [fig.add_subplot(gs_t[i], sharex=top[0], sharey=top[0]) for i in (1, 2)]
+    bottom = [fig.add_subplot(gs_b[0])]
+    bottom += [fig.add_subplot(gs_b[j], sharex=bottom[0], sharey=bottom[0]) for j in (1, 2)]
 
     for j, (sensor, title) in enumerate(_SENSORS.items()):
         _plot_detector(top[j], sensor, calls, summary, cfg)
+        top[j].set_ylabel(title)
+        _panel_label(top[j], f"{'abc'[j]})", loc="upper left")
+        if j < 2:
+            top[j].tick_params(labelbottom=False)
+            top[j].set_xlabel("")
         _plot_curve(bottom[j], sensor, sweep, fa_rates_per_hour, fa_rate_per_hour)
-        top[j].set_title(title)
-        _panel_label(top[j], f"{'abc'[j]})")
+        bottom[j].set_title(title)
         _panel_label(bottom[j], f"{'def'[j]})")
         if j > 0:
-            top[j].tick_params(labelleft=False)
             bottom[j].tick_params(labelleft=False)
-    top[0].set_ylabel("Matched-filter envelope\n(dB re denoised noise level)")
-    bottom[0].set_ylabel("Fraction of calls detected")
-    lo, hi = top[0].get_ylim()
-    top[0].set_ylim(lo, hi + 10)
+    for ax in top + bottom:
+        ax.grid(color="0.8", lw=0.5)
+        ax.set_axisbelow(True)
+    top[0].set_ylim(0, top[0].get_ylim()[1])
+    bottom[0].set_ylabel("Fraction of calls\ndetected")
+    box = top[0].get_position().union([ax.get_position() for ax in top])
+    fig.text(
+        0.03,
+        (box.y0 + box.y1) / 2,
+        "Matched-filter output (dB re denoised background)",
+        rotation=90,
+        ha="left",
+        va="center",
+    )
 
     handles = [
         Line2D([], [], color=color, marker="o", ls="", ms=4, label=label)
         for _, label, color in _CHANNELS
     ] + [
-        Line2D([], [], color="0.4", lw=1.2, label="Threshold"),
+        Line2D([], [], color="0.4", lw=0.9, label="Threshold"),
         Line2D([], [], color="0.4", marker="o", ls="", ms=3, label="Call, detected"),
         Line2D([], [], color="0.4", marker="o", ls="", ms=3, mfc="white", label="Call, missed"),
         Line2D(
@@ -225,7 +241,7 @@ def plot_detection(
     fig.legend(
         handles=handles,
         loc="lower center",
-        bbox_to_anchor=(0.5, 0.93),
+        bbox_to_anchor=(0.5, 0.94),
         ncol=6,
         frameon=False,
         handletextpad=0.3,
