@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from vineyard.clocks import ClockConfig, run_clock_check
 from vineyard.detectability import DetectabilityConfig, run_detectability
 from vineyard.doa_recovery import DOARecoveryConfig, run_doa_recovery
+from vineyard.doa_uncertainty import DOAUncertaintyConfig, run_doa_uncertainty
 from vineyard.etl import ETLConfig, run_etl, run_inventory
 from vineyard.evaluate import EvaluationConfig, run_evaluation
 from vineyard.figures import PlottingConfig, make_figures
@@ -52,6 +53,9 @@ class Config(BaseModel):
     )
     doa_recovery_config: DOARecoveryConfig | None = Field(
         default=None, alias="doa_recovery"
+    )
+    doa_uncertainty_config: DOAUncertaintyConfig | None = Field(
+        default=None, alias="doa_uncertainty"
     )
 
     @model_validator(mode="after")
@@ -279,6 +283,31 @@ class Config(BaseModel):
             if self.plotting_config.whale_tracking is not None:
                 self.plotting_config.whale_tracking.recovery_data = dr.output_file
 
+        if self.doa_uncertainty_config is not None:
+            du = self.doa_uncertainty_config
+            tc = self.tdoa_config
+            if du.localization_file is None:
+                du.localization_file = tc.localization_file
+            if du.recovery_file is None and self.doa_recovery_config is not None:
+                du.recovery_file = self.doa_recovery_config.output_file
+            for key, src in (
+                ("pc_data_path", "pc_data_path"),
+                ("template_duration_s", "template_duration_s"),
+                ("f_low_hz", "f_low_hz"),
+                ("f_high_hz", "f_high_hz"),
+                ("filt_type", "filt_type"),
+                ("filt_freq", "filt_freq"),
+                ("snr_window_s", "snr_window_s"),
+            ):
+                if getattr(du, key) is None:
+                    setattr(du, key, getattr(tc, src))
+            if du.channels.get("denoised") != tc.channel:
+                raise ValueError(
+                    "[doa_uncertainty].channels.denoised must equal [tdoa].channel"
+                )
+            if self.plotting_config.doa_uncertainty is not None:
+                self.plotting_config.doa_uncertainty.calls_file = du.output_calls
+
         return self
 
 
@@ -297,6 +326,7 @@ def run_workflow(
         "clock",
         "reduction",
         "recovery",
+        "uncertainty",
     ],
     config_path: Path,
     show: bool = False,
@@ -320,7 +350,9 @@ def run_workflow(
             to the same time base; 'clock' measures the recorders' clock
             offsets from the pile-driving strikes; 'reduction' measures the
             reduction of each pile-driving strike by denoising; 'recovery'
-            marks the localized calls whose DOA depends on denoising.
+            marks the localized calls whose DOA depends on denoising;
+            'uncertainty' compares the DOA uncertainty of the localized calls
+            on the original and denoised channels.
         config_path: Path to the TOML configuration file.
         show: Display generated figures.
         inject: With 'selfnull', also run the injection test.
@@ -347,6 +379,9 @@ def run_workflow(
             config.strike_reduction_config,
             config.process_config.start_time,
             config.process_config.time_ranges,
+        ),
+        "uncertainty": lambda config: run_doa_uncertainty(
+            config.doa_uncertainty_config
         ),
         "recovery": lambda config: run_doa_recovery(
             config.doa_recovery_config, config.process_config.time_ranges
@@ -384,6 +419,8 @@ def run_workflow(
         raise ValueError("'reduction' requires [strike_reduction] in config.toml")
     if command == "recovery" and config.doa_recovery_config is None:
         raise ValueError("'recovery' requires [doa_recovery] in config.toml")
+    if command == "uncertainty" and config.doa_uncertainty_config is None:
+        raise ValueError("'uncertainty' requires [doa_uncertainty] in config.toml")
     if inject and command != "selfnull":
         raise ValueError("--inject is only valid with the 'selfnull' command")
     if update and command != "clock":
@@ -418,6 +455,7 @@ def main() -> None:
             "clock",
             "reduction",
             "recovery",
+            "uncertainty",
         ],
         help=(
             "The workflow command to execute. 'run' executes both ETL and "
@@ -433,8 +471,9 @@ def main() -> None:
             "to them and to the annotations, 'clock' measures the "
             "recorders' clock offsets from the pile-driving strikes, "
             "'reduction' measures the reduction of each pile-driving strike "
-            "by denoising, and 'recovery' marks the localized calls whose DOA "
-            "depends on denoising."
+            "by denoising, 'recovery' marks the localized calls whose DOA "
+            "depends on denoising, and 'uncertainty' compares their DOA "
+            "uncertainty on the original and denoised channels."
         ),
     )
     parser.add_argument(

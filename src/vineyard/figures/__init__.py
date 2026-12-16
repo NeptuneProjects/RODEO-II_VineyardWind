@@ -33,6 +33,7 @@ from vineyard.figures.signals import plot_signals
 from vineyard.figures.snr import plot_snr_comparison
 from vineyard.figures.snr_timeline import plot_snr_timeline
 from vineyard.figures.strike_reduction import plot_strike_reduction
+from vineyard.figures.doa_uncertainty import plot_doa_uncertainty
 from vineyard.figures.tdoa_results import plot_whale_data
 from vineyard.figures.tdoa_sensitivity import plot_tdoa_sensitivity
 from vineyard.figures.templates import plot_strike_template
@@ -58,6 +59,7 @@ __all__ = [
     "plot_snr_timeline",
     "plot_strike_reduction",
     "plot_strike_template",
+    "plot_doa_uncertainty",
     "plot_tdoa_sensitivity",
     "plot_whale_data",
     "save_and_show_figure",
@@ -280,6 +282,17 @@ def make_figures(config: PlottingConfig, show: bool = False) -> None:
             config_file=dt.config_file,
             fa_rate_per_hour=dt.fa_rate_per_hour,
             fa_rates_per_hour=dt.fa_rates_per_hour,
+        )
+
+    if config.doa_uncertainty is not None:
+        du = config.doa_uncertainty
+        _render(
+            "DOA uncertainty",
+            plot_doa_uncertainty,
+            du.output,
+            show,
+            config.savefig_kwargs,
+            calls_file=du.calls_file,
         )
 
     if config.whale_tracking is not None:

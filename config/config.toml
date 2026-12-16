@@ -263,6 +263,15 @@ output_table = "reports/evaluation/detection_table.csv"   # Table 2
 [doa_recovery]
 output_file = "reports/evaluation/doa_recovery.csv"
 
+# DOA uncertainty of the localized calls on the original and denoised
+# matched-filter channels (Fig. 10). Only timing uncertainty differs between
+# the channels; estimator settings are synced from [tdoa], status from
+# [doa_recovery]. channels.denoised must equal [tdoa].channel.
+[doa_uncertainty]
+channels = { original = 3, denoised = 5 }
+output_calls = "reports/evaluation/doa_uncertainty.csv"
+output_summary = "reports/evaluation/doa_uncertainty_summary.csv"
+
 [tdoa]
 raw_localization_file = "data/acoustic/tdoa/localization_raw.csv"
 localization_file = "data/acoustic/tdoa/localization.csv"
@@ -379,6 +388,10 @@ output = "reports/scirep/figure05.png"
 whale_data = "data/acoustic/tdoa/localization.csv"
 # output = "reports/figures/whale_tracking.png"
 output = "reports/scirep/figure09.png"
+
+# Calls file synced from [doa_uncertainty].
+[plotting.doa_uncertainty]
+output = "reports/scirep/figure10.png"
 
 # Clock check from the pile-driving strikes (src/vineyard/clocks.py). The
 # references are the GPS-disciplined SHRU recorders; their clocks define true

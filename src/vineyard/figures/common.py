@@ -262,6 +262,13 @@ class DetectabilityConfig(BaseModel):
     output: Path = Path("reports/figures/detection.png")
 
 
+class DOAUncertaintyPlotConfig(BaseModel):
+    """Configuration of the DOA uncertainty figure (Fig. 10)."""
+
+    calls_file: Path | None = None  # synced from [doa_uncertainty].output_calls
+    output: Path = Path("reports/figures/doa_uncertainty.png")
+
+
 class PlottingConfig(BaseModel):
     """Configuration for plotting operations.
 
@@ -284,6 +291,7 @@ class PlottingConfig(BaseModel):
     snr_timeline: SNRTimelineConfig | None = None
     strike_reduction: StrikeReductionConfig | None = None
     detectability: DetectabilityConfig | None = None
+    doa_uncertainty: DOAUncertaintyPlotConfig | None = None
     savefig_kwargs: dict[str, Any] = {}
     calibration_dir: Path | None = None
 
